@@ -53,13 +53,11 @@
  */
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmdLine, int) {
-    // Initialize ConfigManager
-    ConfigManager::Instance().Initialize("Assets");
-
-    // Configs
-    static ConfigVar<int> cfg_WindowWidth{"App.Window", "Width", 1280};
-    static ConfigVar<int> cfg_WindowHeight{"App.Window", "Height", 720};
+    // ウィンドウ設定を登録してから、起動時に一度だけ読み込む。
+    static PositiveConfigVar<int> cfg_WindowWidth{"App.Window", "Width", 1280};
+    static PositiveConfigVar<int> cfg_WindowHeight{"App.Window", "Height", 720};
     static ConfigVar<bool> cfg_FullScreen{"App.Window", "FullScreen", true};
+    ConfigManager::Instance().Initialize("Assets");
 
     // Check for bake argument
     std::string cmdLine = lpCmdLine;

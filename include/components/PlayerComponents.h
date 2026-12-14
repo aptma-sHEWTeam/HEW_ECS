@@ -31,6 +31,7 @@ extern GameScene *g_GameScene;
 extern bool g_respawnPending;
 // GameScene 呼び出しラッパー
 void GameScene_OnChargeStart(World &w);
+void GameScene_OnChargeCancel(World &w);
 void GameScene_OnChargeRelease(World &w, float chargeAmount01);
 
 #include <DirectXMath.h>
@@ -42,7 +43,8 @@ void GameScene_OnChargeRelease(World &w, float chargeAmount01);
 
 // ConfigVar (重複排除)
 inline static ConfigVar<float> cfg_MinChargeSpeed{"Player.Charge", "MinChargeSpeedFactor", 0.4f, "チャージ中の最小移動速度倍率"};
-inline static ConfigVar<float> cfg_ChargeMaxTime{"Player.Charge", "ChargeMaxTime", 0.2f, "最大チャージ時間（秒）"};
+inline static PositiveConfigVar<float> cfg_ChargeMaxTime{"Player.Charge", "ChargeMaxTime", 0.2f, "最大チャージ時間（秒）"};
+inline PositiveConfigVar<float> cfg_StartChargeTime{"Game.UI.StartChargeBar", "MaxChargeTime", 0.6f, "初回の発進とゲージ満タンに必要な時間（秒）"};
 inline static ConfigVar<float> cfg_ReleaseEffectTime{"Player.Charge", "ReleaseMaxChargeEffect", 0.9f, "リリース時炎エフェクト(三段階目)の持続時間"};
 inline static ConfigVar<float> cfg_ReleaseThreshold{"Player.Charge", "ReleaseThreshold", 0.3f, "チャージ開始と解放を判定するスティック入力しきい値"};
 inline static ConfigVar<float> cfg_ChargeMoveAmount{"Player.Charge", "ChargeMoveAmount", 0.025f, "チャージ中に移動させる量の係数"};
@@ -318,6 +320,15 @@ struct PlayerMovement : Behaviour {
         sumCos = 0.0f;
     }
 
+    /** @brief 初回の発進判定とゲージが同じ進捗を参照する。 */
+    float StartChargeProgress() const {
+        const float duration = cfg_StartChargeTime.Get();
+        if (duration <= 0.0f) {
+            return 0.0f;
+        }
+        return std::clamp(chargeTimer / duration, 0.0f, 1.0f);
+    }
+
     void OnUpdate(World &w, Entity self, float dt) override {
         auto *t = w.TryGet<Transform>(self);
         auto *v = w.TryGet<PlayerVelocity>(self);
@@ -334,6 +345,7 @@ struct PlayerMovement : Behaviour {
             }
         };
 
+        t->renderOffsetX = 0.0f;
         if (g_respawnPending) {
             v->velocity = {0.0f, 0.0f};
             v->isBoosting = false;
@@ -352,58 +364,20 @@ struct PlayerMovement : Behaviour {
             postBoostInputBlockTimer_ = std::max(0.0f, postBoostInputBlockTimer_ - dt);
         }
 
-        //タイマーが0になるまで動かない
-        bool startBlocked = false;
-        w.ForEach<GameStatus>([&](Entity e, GameStatus &stats) {
-            if (stats.StartChack == false) {
-                v->velocity = {0.0f, 0.0f};
-                v->isBoosting = false;
-                v->isDecelerating = false;
-                v->boostSpeed = 0.0f;
-                ResetAngleHistory();
-                isCharging_ = false;
-                wasCharging_ = false;
-                wasChargingPrev_ = false;
-            }
-        });
-
-        //ポーズ中はプレイヤーを動かさない
-        bool isPaused = false;
-        w.ForEach<GameStatus>([&](Entity e, GameStatus &stats) {
-            if (stats.isPaused == true) {
-                isPaused = true;
-            }
-        });
-
-        if (isPaused) {
-            if (isCharging_ || currentEffectState != EffectState::Idle) {
-                v->isRotate = false;
-                isCharging_ = false;
-                wasCharging_ = false;
-                wasChargingPrev_ = false;
-            }
-            return;
-        }
-
         if (!isStart) {
-            startBlocked = true;
-        }
-        if (startBlocked) {
             if (gamepad_) {
                 float gx = gamepad_->GetLeftStickX();
                 float gy = gamepad_->GetLeftStickY();
                 float mag = std::sqrt(gx * gx + gy * gy);
                 bool chargingNow = (mag > cfg_ReleaseThreshold);
                 bool chargingSys = gamepad_->IsLeftStickCharging();
-                DirectX::XMFLOAT3 startPos = t->position;
-                float shake = 0.0f;
                 if (chargingNow && chargingSys) {
                     if (!isCharging_) {
                         GameScene_OnChargeStart(w);
                     }
                     isCharging_ = true;
                     chargeTimer += dt;
-                    if (chargeTimer >= 0.6f) {
+                    if (StartChargeProgress() >= 1.0f) {
                         isMaxCharging = true;
                         if (currentEffectState != EffectState::MaxCharge) {
                             SwitchEffect(w, self, EffectState::MaxCharge);
@@ -424,17 +398,12 @@ struct PlayerMovement : Behaviour {
                         lastStickDir_ = {-(gx / mag),
                                          -(gy / mag)};
                     }
-                    t->position.x = startPos.x;
-                    int flip = std::rand() % 2;
-                    if (flip == 0) {
-                        shake = -0.01f; //左に
-                    } else {
-                        shake = 0.01f; //右に
+                    t->renderOffsetX = 0.01f;
+                    if (std::rand() % 2 == 0) {
+                        t->renderOffsetX = -0.01f;
                     }
-                    t->position.x += shake; //実際に反映
                 } else {
-                    if (chargeTimer > 0.6f) {
-                        float chargeAmount = std::clamp(chargeTimer / 0.6f, 0.0f, 1.0f);
+                    if (StartChargeProgress() >= 1.0f) {
                         v->StartBoost(lastStickDir_, v->speed * v->Acceleration);
                         // ブースト直後は入力をブロックする
                         postBoostInputBlockTimer_ = cfg_PostBoostInputBlock.Get();
@@ -444,7 +413,7 @@ struct PlayerMovement : Behaviour {
                         v->isDecelerating = false;
                         chargeTimer = 0.0f;
                         SwitchEffect(w, self, EffectState::Relesing);
-                        GameScene_OnChargeRelease(w, chargeAmount);
+                        GameScene_OnChargeRelease(w, 1.0f);
                         restoreCollisionRadius();
                         isStart = true;
                         w.ForEach<GameStatus>([&](Entity e, GameStatus &status) {
@@ -454,15 +423,11 @@ struct PlayerMovement : Behaviour {
                         return;
                     }
                     if (isCharging_) {
-                        GameScene_OnChargeRelease(w, 0.0f);
-                        SOUND_SYS.StopSE(cfg_DriftMP3Pass.Get()); // Stop charge sound
-                    }
-                    isCharging_ = false;
-                    if (currentEffectState != EffectState::Idle && currentEffectState != EffectState::MaxCharge) {
+                        GameScene_OnChargeCancel(w);
                         SwitchEffect(w, self, EffectState::Idle);
                     }
-                    t->position.x = startPos.x;
-                    shake = 0.0f;
+                    isCharging_ = false;
+                    isMaxCharging = false;
                     chargeTimer = 0.0f;
                 }
             }
@@ -483,7 +448,7 @@ struct PlayerMovement : Behaviour {
             isCharging_ = false;
             wasCharging_ = false;
             wasChargingPrev_ = false;
-            EffectState currentEffectState = EffectState::Idle;
+            SwitchEffect(w, self, EffectState::Idle);
             SOUND_SYS.StopSE(cfg_DriftMP3Pass.Get()); // Stop charge sound if active
             return;
         }

@@ -143,12 +143,12 @@ struct UIRenderSystem {
         const float drawW = transform.size.x + pad * 2.0f;
         const float drawH = transform.size.y + pad * 2.0f;
 
-        if (button.enabled) {
+        const DirectX::XMFLOAT4 color = button.GetCurrentColor();
+        if (button.enabled && color.w > 0.0f) {
             const DirectX::XMFLOAT4 shadow{0.0f, 0.0f, 0.0f, 0.25f};
             textSystem_->FillRect(drawX + 2.0f, drawY + 2.0f, drawW, drawH, shadow);
         }
 
-        DirectX::XMFLOAT4 color = button.GetCurrentColor();
         textSystem_->FillRect(drawX, drawY, drawW, drawH, color);
     }
 
@@ -248,6 +248,22 @@ struct UIInteractionSystem : Behaviour {
     float rumbleTimer_ = 0.0f;
     bool rumbleActive_ = false;
 
+    /** @brief メニューを開く前から押されていた方向を新しい操作として扱わない。 */
+    void BeginMenu(const GamepadSystem *pad) {
+        selectedIndex_ = 0;
+        stickUpPrev_ = false;
+        stickDownPrev_ = false;
+        dpadUpPrev_ = false;
+        dpadDownPrev_ = false;
+        if (pad) {
+            const float y = pad->GetLeftStickY();
+            stickUpPrev_ = y > stickThreshold_;
+            stickDownPrev_ = y < -stickThreshold_;
+            dpadUpPrev_ = pad->GetButton(GamepadSystem::Button_DPad_Up);
+            dpadDownPrev_ = pad->GetButton(GamepadSystem::Button_DPad_Down);
+        }
+    }
+
     void OnUpdate(World &w, Entity self, float dt) override {
         UpdateRumble(dt);
         if (!input_)
@@ -284,19 +300,17 @@ struct UIInteractionSystem : Behaviour {
             return a.screenY < b.screenY;
         });
 
-        bool submitDown = false;
-        bool submitHeld = false;
-
-        bool up = false;
-        bool down = false;
+        bool submitDown = input_->GetKeyDown(VK_RETURN);
+        bool submitHeld = input_->GetKey(VK_RETURN);
+        bool up = input_->GetKeyDown(VK_UP);
+        bool down = input_->GetKeyDown(VK_DOWN);
 
         auto *pad = ServiceLocator::TryGet<GamepadSystem>();
         if (pad) {
-            const float threshold = 0.8f;
             const float ay = pad->GetLeftStickY();
 
-            const bool stickUpNow = ay > threshold;
-            const bool stickDownNow = ay < -threshold;
+            const bool stickUpNow = ay > stickThreshold_;
+            const bool stickDownNow = ay < -stickThreshold_;
             const bool dpadUpNow = pad->GetButton(GamepadSystem::Button_DPad_Up);
             const bool dpadDownNow = pad->GetButton(GamepadSystem::Button_DPad_Down);
 
@@ -314,8 +328,8 @@ struct UIInteractionSystem : Behaviour {
             dpadUpPrev_ = dpadUpNow;
             dpadDownPrev_ = dpadDownNow;
 
-            submitDown = pad->GetButtonDown(GamepadSystem::Button_A);
-            submitHeld = pad->GetButton(GamepadSystem::Button_A);
+            submitDown = submitDown || pad->GetButtonDown(GamepadSystem::Button_A);
+            submitHeld = submitHeld || pad->GetButton(GamepadSystem::Button_A);
         } else {
             stickUpPrev_ = stickDownPrev_ = false;
             dpadUpPrev_ = dpadDownPrev_ = false;
@@ -360,7 +374,10 @@ struct UIInteractionSystem : Behaviour {
                 continue;
 
             if (static_cast<int>(i) == selectedIndex_) {
-                b->state = submitHeld ? UIButton::State::Pressed : UIButton::State::Hovered;
+                b->state = UIButton::State::Hovered;
+                if (submitHeld) {
+                    b->state = UIButton::State::Pressed;
+                }
             } else {
                 b->state = UIButton::State::Normal;
             }
@@ -385,6 +402,8 @@ struct UIInteractionSystem : Behaviour {
     }
 
   private:
+    static constexpr float stickThreshold_ = 0.8f;
+
     void TriggerRumblePulse(float strength, float duration) {
         if (strength <= 0.0f || duration <= 0.0f) {
             return;

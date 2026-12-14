@@ -192,7 +192,6 @@ class VideoScene : public IScene {
         });
 
         if (isFading) {
-            world.Tick(deltaTime);
             if (auto *anim = world.TryGet<SpriteSheetAnimation>(fadeEntity_)) {
                 if (anim->isFinished) {
                     TransitionToNextScene(world);
@@ -237,7 +236,6 @@ class VideoScene : public IScene {
             UpdateRankFadeIn(world, deltaTime);
         }
 
-        world.Tick(deltaTime);
     }
 
     void OnRender(World &world) override {
@@ -253,6 +251,13 @@ class VideoScene : public IScene {
         world.ForEach<UIRenderSystem>([&](Entity, UIRenderSystem &sys) {
             sys.Render(world);
         });
+    }
+
+    void OnResize(uint32_t width, uint32_t height) override {
+        textSystem_.OnResize();
+        imageSystem_.OnResize();
+        screenWidth_ = static_cast<float>(width);
+        screenHeight_ = static_cast<float>(height);
     }
 
     void OnExit(World &world) override {

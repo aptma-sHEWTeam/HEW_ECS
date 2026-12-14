@@ -122,7 +122,7 @@ class GameScene : public IScene {
         DEBUGLOG("<<<<< GameScene::OnEnter CALLED! >>>>>");
         DEBUGLOG("GameWithUIScene::OnEnter() 開始");
 
-        pauseInputLock_ = 0.35f;
+        SetGlobalTimeScale(1.0f);
         pendingStageSelectScene_.clear();
         isStageSelectFadeActive_ = false;
 
@@ -135,15 +135,12 @@ class GameScene : public IScene {
         });
         world.ForEach<GameStatus>([&](Entity, GameStatus &stats) {
             stats.isPaused = false;
-            stats.deathCount = 0; // ステージ開始時にデスカウントリセット
-
-            if (stats.isDead &&
-                !mgr->IsTransitioning() &&
-                !stats.resetDone) {
-                stats.elapsedTime = cfg_LimitTime;
-                stats.resetDone = true;
-            }
-            // Ensure entry grace: wait for player to make first move before accepting goal collisions
+            stats.StartChack = false;
+            stats.deathCount = 0;
+            stats.isDead = false;
+            stats.resetDone = false;
+            stats.fadeFinished = false;
+            stats.timerRunning = false;
             stats.waitingForPlayerMove = true;
         });
 
@@ -381,7 +378,6 @@ class GameScene : public IScene {
         if (!skyboxScaleTestsRan) {
             RunSkyboxScaleTests();
             RunPointLightOffsetTests();
-            assert(cfg_LimitTime.Get() > 0.0f);
             skyboxScaleTestsRan = true;
         }
 #endif
@@ -438,9 +434,11 @@ class GameScene : public IScene {
         CreateUI(world, screenWidth, screenHeight);
 
         SetupStage(world, initialStage);
-        isFading = true;
-        StartFadeInNormal(world);
-        StartStartIntroCamera(world);
+        if (!isStageSelectFadeActive_) {
+            isFading = true;
+            StartFadeInNormal(world);
+            StartStartIntroCamera(world);
+        }
 
         // シャドウマップ初期化
         if (!shadowMap_.Init(gfx->Dev(), 1024)) {
@@ -460,9 +458,8 @@ class GameScene : public IScene {
      * @param deltaTime 前フレームからの経過時間
      */
    
- void OnUpdate(World &world, InputSystem &input, float deltaTime) override {
+    void OnUpdate(World &world, InputSystem &input, float deltaTime) override {
         if (isStageSelectFadeActive_) {
-            world.Tick(deltaTime);
             bool fadeFinished = false;
             if (auto *anim = world.TryGet<SpriteSheetAnimation>(fadeAnimationEntity_)) {
                 if (anim->isFinished && !anim->isPlaying) {
@@ -479,44 +476,18 @@ class GameScene : public IScene {
             return;
         }
 
-    if (isFading) {
-        if (auto *anim = world.TryGet<SpriteSheetAnimation>(fadeAnimationEntity_)) {
-            if (anim->isFinished && !anim->isPlaying) {
+        if (isFading) {
+            auto *fade = world.TryGet<SpriteSheetAnimation>(fadeAnimationEntity_);
+            if (fade && fade->isFinished && !fade->isPlaying) {
                 isFading = false;
             }
         }
-    }
+        SetupInputReferences(world, input);
+        UpdateVibration(deltaTime);
+        if (UpdatePause(world, input, deltaTime)) {
+            return;
+        }
         BeginScreenFXFrame(deltaTime);
-        // ゲームの一時停止/再開処理
-        GamepadSystem *pad = ServiceLocator::TryGet<GamepadSystem>();
-        world.ForEach<GameStatus>([&](Entity, GameStatus &stats) {
-            auto *v = world.TryGet<PlayerVelocity>(playerEntity_);
-            auto *movement = world.TryGet<PlayerMovement>(playerEntity_);
-
-            bool togglePause = input.GetKeyDown('P');
-            if (pad && pad->GetAnyButtonDown({
-                    GamepadSystem::Button_Option,
-                    GamepadSystem::Button_Start,
-                    GamepadSystem::Button_Back,
-                    GamepadSystem::Button_Y
-                })) {
-                togglePause = true;
-            }
-            if (togglePause) {
-                stats.isPaused = !stats.isPaused;
-                TriggerGamepadRumble(std::clamp(cfg_ControllerRumbleSubmitStrength.Get(), 0.0f, 1.0f),
-                                     std::clamp(cfg_ControllerRumbleSubmitStrength.Get(), 0.0f, 1.0f),
-                                     std::max(0.0f, cfg_ControllerRumbleSubmitDuration.Get()));
-                DEBUGLOG(stats.isPaused ? "ゲームが一時停止されました" : "ゲームが再開されました");
-            }
-            if (stats.isPaused && pad && pad->GetButtonDown(GamepadSystem::Button_B)) {
-                stats.isPaused = false;
-                TriggerGamepadRumble(std::clamp(cfg_ControllerRumbleSubmitStrength.Get(), 0.0f, 1.0f),
-                                     std::clamp(cfg_ControllerRumbleSubmitStrength.Get(), 0.0f, 1.0f),
-                                     std::max(0.0f, cfg_ControllerRumbleSubmitDuration.Get()));
-                DEBUGLOG("ゲームが再開されました");
-            }
-        });
 
         // Debug: Ctrl+Z+X+C+V で強制ゴール
         if (IsGoalCheatTriggered(input)) {
@@ -578,11 +549,11 @@ class GameScene : public IScene {
         // ステージ進行リクエストの処理
         HandleStageAdvance(world);
         UpdateStageTransition(world, deltaTime * timeScale);
+        if (isStageSelectFadeActive_) {
+            return;
+        }
+        UpdatePlayerAnimation(world);
         UpdateGoalEffectTransform(world);
-
-        // 入力システムの参照を設定
-        SetupInputReferences(world, input);
-
         // 発光マテリアルのパルス効果を更新
         RenderingSystem::GetInstance().UpdateEmissivePulse(world, deltaTime * timeScale);
 
@@ -602,21 +573,10 @@ class GameScene : public IScene {
 
         // 時間切れチェック
             if (world.IsAlive(playerEntity_)) {
-                CheckTimeLimit(world, playerEntity_,cfg_LimitTime);
+            CheckTimeLimit(world, playerEntity_, cfg_LimitTime);
             }
         UpdateClearTimeRepdigitStar(deltaTime);
         EffekseerManager::GetInstance().Update();
-
-        // 振動タイマー管理
-        if (vibrationTimer_ > 0.0f) {
-            vibrationTimer_ -= deltaTime;
-            if (vibrationTimer_ <= 0.0f) {
-                vibrationTimer_ = 0.0f;
-                vibrationLeft_ = 0.0f;
-                vibrationRight_ = 0.0f;
-                GetGamepad().SetVibration(0.0f, 0.0f);
-            }
-        }
 
         // 蛍光灯サイレン演出（常時）
         UpdateWallLightSiren(world, deltaTime);
@@ -684,6 +644,9 @@ class GameScene : public IScene {
      */
     void OnExit(World &world) override {
         DEBUGLOG("GameWithUIScene::OnExit() 開始");
+        CancelRespawn(world);
+        ResetChargeState();
+        SetGlobalTimeScale(1.0f);
 
         g_GameScene = nullptr;
         if (auto *renderer = ServiceLocator::TryGet<RenderSystem>()) {
@@ -698,7 +661,6 @@ class GameScene : public IScene {
         startIntroElapsed_ = 0.0f;
         goalInCameraBlend_ = 0.0f;
         RenderingSystem::GetInstance().Shutdown();
-        StopGoalEffect();
         StopGoalEffect();
 
         // シーン退出時に振動を確実に停止
@@ -895,6 +857,7 @@ class GameScene : public IScene {
      * @details 灰色フェード、カメラズーム、寄り率をすべてリセット
      */
     void ResetChargeState() {
+        SOUND_SYS.StopSE(cfg_DriftMP3Pass.Get());
         SetStickZoomActive(false);
         chargeChromaticActive_ = false;
         chargeOverlayCurrent_ = 0.0f;
@@ -908,10 +871,16 @@ class GameScene : public IScene {
         // (previously set chargeOverlayTarget_ and chargeOverlayVisible_)
         chargeChromaticActive_ = true;
         SetStickZoomActive(true);
-        PlayPlayerAnimation(world, AnimationConfig::Clips::PlayerCharge, true);
+        PlayPlayerAnimation(world, AnimationConfig::Clips::PlayerChargeIn, false);
 
         SOUND_SYS.PlaySE(cfg_DriftMP3Pass.Get(),false);
     }
+    /** @brief 発進前の中断では発射音や振動を発生させない。 */
+    void OnChargeCancel(World &world) {
+        ResetChargeState();
+        PlayPlayerAnimation(world, AnimationConfig::Clips::PlayerIdle, true);
+    }
+
     void OnChargeRelease(World &world, float chargeAmount01) {
         chargeChromaticActive_ = false;
         SetStickZoomActive(false);
@@ -1003,7 +972,12 @@ class GameScene : public IScene {
         if (!pad || !pad->IsLeftStickCharging()) {
             return;
         }
-        float maxCharge = std::max(0.01f, cfg_ChargeMaxTime.Get());
+        float maxCharge = cfg_ChargeMaxTime.Get();
+        if (auto *movement = world.TryGet<PlayerMovement>(playerEntity_)) {
+            if (!movement->isStart) {
+                maxCharge = cfg_StartChargeTime.Get();
+            }
+        }
         float chargeAmount = std::clamp(pad->GetLeftStickChargeAmount(maxCharge), 0.0f, 1.0f);
         float rumbleMin = std::clamp(cfg_ChargeHoldRumbleMin.Get(), 0.0f, 1.0f);
         float rumbleMax = std::clamp(cfg_ChargeHoldRumbleMax.Get(), rumbleMin, 1.0f);
@@ -1149,7 +1123,7 @@ class GameScene : public IScene {
                 return;
             }
             timerActive = true;
-            float limit = std::max(0.01f, cfg_LimitTime.Get());
+            float limit = std::max(0.01f, stats.roomTimeLimit);
             timeRatio = std::clamp(stats.elapsedTime / limit, 0.0f, 1.0f);
         });
 
@@ -1340,7 +1314,7 @@ class GameScene : public IScene {
         });
 
         world.ForEach<GameStatus>([](Entity, GameStatus &stats) {
-            stats.elapsedTime = cfg_LimitTime;
+            stats.elapsedTime = stats.roomTimeLimit;
             stats.timerRunning = false;
             stats.waitingForPlayerMove = true;
         });
@@ -1530,6 +1504,9 @@ class GameScene : public IScene {
     }
 
     void BeginStageSelectFade(const std::string &sceneName, World &world) {
+        CancelRespawn(world);
+        ResetChargeState();
+        SetGlobalTimeScale(1.0f);
         startIntroActive_ = false;
         startIntroElapsed_ = 0.0f;
         pendingStageSelectScene_ = sceneName;
@@ -1544,7 +1521,135 @@ class GameScene : public IScene {
         return pendingRespawn_;
     }
 
+    /** @brief ポーズ中はアプリ側でも ECS とボーンの更新を止める。 */
+    bool IsPaused(World &world) const {
+        bool paused = false;
+        world.ForEach<GameStatus>([&](Entity, GameStatus &status) {
+            paused = status.isPaused;
+        });
+        return paused;
+    }
+
   private:
+    void UpdateVibration(float dt) {
+        if (vibrationTimer_ <= 0.0f) {
+            return;
+        }
+        vibrationTimer_ -= dt;
+        if (vibrationTimer_ <= 0.0f) {
+            vibrationTimer_ = 0.0f;
+            vibrationLeft_ = 0.0f;
+            vibrationRight_ = 0.0f;
+            GetGamepad().SetVibration(0.0f, 0.0f);
+        }
+    }
+
+    /** @brief ポーズ中はメニュー操作と表示だけを実時間で更新する。 */
+    bool UpdatePause(World &world, InputSystem &input, float dt) {
+        auto *pad = ServiceLocator::TryGet<GamepadSystem>();
+        bool toggle = input.GetKeyDown('P');
+        if (pad && pad->GetAnyButtonDown({GamepadSystem::Button_Option, GamepadSystem::Button_Start,
+                                         GamepadSystem::Button_Back, GamepadSystem::Button_Y})) {
+            toggle = true;
+        }
+
+        const bool wasPaused = IsPaused(world);
+        if (wasPaused && pad && pad->GetButtonDown(GamepadSystem::Button_B)) {
+            toggle = true;
+        }
+        if (toggle) {
+            world.ForEach<GameStatus>([&](Entity, GameStatus &status) {
+                status.isPaused = !wasPaused;
+            });
+            if (!wasPaused) {
+                world.ForEach<UIInteractionSystem>([&](Entity, UIInteractionSystem &menu) {
+                    menu.BeginMenu(pad);
+                });
+            }
+            const float strength = std::clamp(cfg_ControllerRumbleSubmitStrength.Get(), 0.0f, 1.0f);
+            TriggerGamepadRumble(strength, strength, std::max(0.0f, cfg_ControllerRumbleSubmitDuration.Get()));
+        } else if (!wasPaused) {
+            return false;
+        } else {
+            world.ForEach<UIInteractionSystem>([&](Entity e, UIInteractionSystem &menu) {
+                menu.OnUpdate(world, e, dt);
+            });
+        }
+
+        const bool paused = IsPaused(world);
+        world.ForEach<GameUIUpdater>([&](Entity, GameUIUpdater &ui) {
+            ui.UpdatePauseMenu(world, paused, dt);
+        });
+        for (Entity e : {fadeAnimationEntity_, deathFadeAnimationEntity_}) {
+            if (auto *image = world.TryGet<UIImage>(e)) {
+                image->opacity = 0.0f;
+                if (!paused && (e == fadeAnimationEntity_ || deathFadeVisible_)) {
+                    image->opacity = 1.0f;
+                }
+            }
+        }
+        return paused || isStageSelectFadeActive_;
+    }
+
+    /** @brief 復活予約と、それに紐づく死亡演出を同時に解除する。 */
+    void CancelRespawn(World &world) {
+        pendingRespawn_ = false;
+        g_respawnPending = false;
+        respawnPlayer_ = {};
+        respawnTimer_ = 0.0f;
+        isDeathFadePending_ = false;
+        deathFadeTimer_ = 0.0f;
+        deathFadeVisible_ = false;
+        collisionZoomOffset_ = 0.0f;
+        collisionFocusBlend_ = 0.0f;
+        if (auto *fade = world.TryGet<SpriteSheetAnimation>(deathFadeAnimationEntity_)) {
+            fade->StopAnimation();
+        }
+        if (auto *image = world.TryGet<UIImage>(deathFadeAnimationEntity_)) {
+            image->opacity = 0.0f;
+        }
+    }
+
+    /** @brief 死亡数を維持して現在の部屋を再開する。 */
+    void RetryRoom(World &world) {
+        CancelRespawn(world);
+        ResetChargeState();
+        pendingStageAdvance_ = {};
+        stageAdvanceTimer_ = 0.0f;
+        stageClearActive_ = false;
+        stageClearTimer_ = 0.0f;
+        StopClearTimeRepdigitStar();
+        world.ForEach<StageProgress>([](Entity, StageProgress &progress) {
+            progress.requestAdvance = false;
+            progress.clearedThisStage = false;
+        });
+        RestoreGoalAfterRetry(world);
+        world.ForEach<GameStatus>([](Entity, GameStatus &status) {
+            status.isPaused = false;
+        });
+        ResetPlayerToStart(world, playerEntity_, true);
+        StartFadeInNormal(world);
+    }
+
+    /** @brief ゴールに触れた後の Retry では、接触判定と停止した常駐演出を戻す。 */
+    void RestoreGoalAfterRetry(World &world) {
+        auto *goal = world.TryGet<GoalTag>(goalEntity_);
+        if (!goal || !goal->consumed) {
+            return;
+        }
+        goal->consumed = false;
+        wasGoalAttracting_ = false;
+        goalInCameraBlend_ = 0.0f;
+        StopGoalEffect();
+        if (auto *transform = world.TryGet<Transform>(goalEntity_)) {
+            PlayGoalEffect(transform->position);
+        }
+        EffekseerManager::GetInstance().StopEffect("DashBoard");
+        world.ForEach<DashBoardStatus, Transform>([](Entity, DashBoardStatus &status, Transform &transform) {
+            PlayDashBoardEffect(status, transform);
+        });
+    }
+
     enum class ScreenFXEventType : uint8_t {
         BoostBurst = 0,
         ChargeRelease,
@@ -1717,7 +1822,7 @@ class GameScene : public IScene {
                 return;
             }
             timerActive = true;
-            const float limit = std::max(0.01f, cfg_LimitTime.Get());
+            const float limit = std::max(0.01f, stats.roomTimeLimit);
             timeRatio = std::clamp(stats.elapsedTime / limit, 0.0f, 1.0f);
         });
         const float threshold = std::clamp(cfg_UrgencyFxThreshold.Get(), 0.05f, 1.0f);
@@ -2344,7 +2449,21 @@ class GameScene : public IScene {
     bool PlayPlayerAnimation(World &world, const std::string &clipName, bool loop = false) {
         if (!world.IsAlive(playerEntity_))
             return false;
-        return AnimationTools::Play(world, playerEntity_, clipName, loop);
+        return AnimationTools::PlayPlayerModel(world, playerEntity_, clipName, loop);
+    }
+
+    /** @brief 完了した単発クリップだけを次の姿勢へ進める。 */
+    void UpdatePlayerAnimation(World &world) {
+        auto *animator = world.TryGet<Animator>(playerEntity_);
+        if (!animator || !animator->isFinished || animator->currentAnimationIndex < 0) {
+            return;
+        }
+        const auto &clip = animator->animations[animator->currentAnimationIndex];
+        if (clip.name == AnimationConfig::Clips::PlayerChargeIn) {
+            PlayPlayerAnimation(world, AnimationConfig::Clips::PlayerCharge, true);
+        } else if (clip.name == AnimationConfig::Clips::PlayerChargeOut) {
+            PlayPlayerAnimation(world, AnimationConfig::Clips::PlayerIdle, true);
+        }
     }
 
     void CreateTextFormats();
@@ -2538,12 +2657,10 @@ class GameScene : public IScene {
 
         stageAdvanceTimer_ += dt;
         auto *anim = world.TryGet<SpriteSheetAnimation>(fadeAnimationEntity_);
-        const float fadeDuration = GetFadeDurationSeconds(world, fadeAnimationEntity_);
-        const float waitDuration = (fadeDuration > 0.0f) ? fadeDuration : 1.0f;
 
         const bool fadeOutFinished = anim && !anim->isPlaying && anim->isFinished && anim->playbackDirection >= 0;
         if (!pendingStageAdvance_.stageBuilt) {
-            if (fadeOutFinished || stageAdvanceTimer_ >= waitDuration) {
+            if (fadeOutFinished || (!anim && stageAdvanceTimer_ >= 1.0f)) {
                 stageAdvanceTimer_ = 0.0f;
 
                 if (!pendingStageAdvance_.stageResetPending) {
@@ -2554,13 +2671,13 @@ class GameScene : public IScene {
                             world.DestroyEntityWithCause(e, World::Cause::StageReset);
                         }
                     }
-                    world.ForEach<StageProgress>([&](Entity, StageProgress &sp) {
-                        sp.currentRoom = pendingStageAdvance_.nextRoom;
-                    });
                     pendingStageAdvance_.stageResetPending = true;
                     return;
                 }
 
+                world.ForEach<StageProgress>([&](Entity, StageProgress &sp) {
+                    sp.currentRoom = pendingStageAdvance_.nextRoom;
+                });
                 SOUND_SYS.PlaySE(cfg_SpeedUpMP3Pass.Get(),false);
                 TriggerScenicSERipple(0.7f);
 
@@ -2569,6 +2686,9 @@ class GameScene : public IScene {
 
                 DEBUGLOG("同一ステージ内で次のルームへ進行: Stage" + std::to_string(pendingStageAdvance_.stage) + ", room" + std::to_string(pendingStageAdvance_.nextRoom));
                 SetupStage(world, pendingStageAdvance_.stage);
+                if (isStageSelectFadeActive_) {
+                    return;
+                }
                 pendingStageAdvance_.stageResetPending = false;
                 pendingStageAdvance_.stageBuilt = true;
                 StartFadeInNormal(world);
@@ -2581,7 +2701,7 @@ class GameScene : public IScene {
         }
 
         const bool fadeInFinished = anim && !anim->isPlaying && anim->isFinished && anim->playbackDirection < 0;
-        if (fadeInFinished || stageAdvanceTimer_ >= waitDuration) {
+        if (fadeInFinished || (!anim && stageAdvanceTimer_ >= 1.0f)) {
             collisionZoomOffset_ = 0.0f;
             collisionFocusBlend_ = 0.0f;
             pendingStageAdvance_ = {};
@@ -2612,13 +2732,6 @@ class GameScene : public IScene {
         if (auto *anim = world.TryGet<SpriteSheetAnimation>(target)) {
             anim->isFinished = false;
         }
-    }
-
-    float GetFadeDurationSeconds(World &world, Entity target) const {
-        if (auto *anim = world.TryGet<SpriteSheetAnimation>(target)) {
-            return AnimationTools::DurationSeconds(*anim);
-        }
-        return 0.0f;
     }
 
     void SetupInputReferences(World &world, InputSystem &input) {
@@ -2682,35 +2795,6 @@ class GameScene : public IScene {
         }
 
         return movePath.string();
-    }
-
-    std::optional<std::string> ResolveLimitTimePath(World &world, const std::string &limitTimeCsvPath) {
-        namespace fs = std::filesystem;
-        fs::path timePath(limitTimeCsvPath);
-
-        fs::path worldcount = ("World");
-        world.ForEach<StageProgress>([&](Entity, StageProgress &sp) {
-            worldcount += (std::to_string(sp.worldCount));
-        });
-
-        fs::path stagecount = ("stage");
-        world.ForEach<StageProgress>([&](Entity, StageProgress &sp) {
-            stagecount += (std::to_string(sp.currentStage));    
-        });
-        stagecount += (".csv");
-
-       /* const fs::path stageDir = timePath.parent_path().filename();
-        if (stageDir.empty()) {
-            return std::nullopt;
-        }*/
-
-        fs::path limitTimePath = fs::path("Assets/StageData") / worldcount / ("StageTime") / stagecount;
-        std::error_code ec;
-        if (!fs::exists(limitTimePath, ec) || ec) {
-            return std::nullopt;
-        }
-
-        return limitTimePath.string();
     }
 
     std::vector<std::vector<int>> LoadAngleCsv(const std::string &csvPath) {
@@ -2813,35 +2897,33 @@ class GameScene : public IScene {
         return patterns;
     }
 
-    std::vector<std::vector<int>> LoadTimeCsv(const std::string &csvPath) {
-        std::vector<std::vector<int>> limitTime;
-        std::ifstream file(csvPath);
-        if (!file.is_open()) {
-            DEBUGLOG("[Time] 角度CSVが開けません(仕様によりスキップ): " + csvPath);
-            return limitTime;
-        }
-
+    /** @brief 空欄を詰めずに、部屋番号に対応する列の秒数を取得する。 */
+    static std::optional<int> ReadRoomTime(const StageProgress &stage) {
+        const std::string path = "Assets/StageData/World" + std::to_string(stage.worldCount) +
+                                 "/StageTime/stage" + std::to_string(stage.currentStage) + ".csv";
+        std::ifstream file(path);
         std::string line;
-        while (std::getline(file, line)) {
-            if (line.empty()) {
-                continue;
-            }
-            std::vector<int> row;
-            std::stringstream ss(line);
-            std::string cell;
-            while (std::getline(ss, cell, ',')) {
-                try {
-                    row.push_back(std::stoi(cell));
-                } catch (const std::exception &ex) {
-                    DEBUGLOG_WARNING(std::string("[Time] CSVパース失敗: ") + cell + " (" + ex.what() + ")");
-                }
-            }
-            if (!row.empty()) {
-                limitTime.push_back(row);
-            }
+        if (stage.currentRoom < 1 || !std::getline(file, line)) {
+            return std::nullopt;
         }
 
-        return limitTime;
+        std::istringstream row(line);
+        std::string cell;
+        for (int room = 1; room <= stage.currentRoom; ++room) {
+            if (!std::getline(row, cell, ',')) {
+                return std::nullopt;
+            }
+        }
+        std::istringstream value(cell);
+        int seconds = 0;
+        if (!(value >> seconds) || seconds <= 0) {
+            return std::nullopt;
+        }
+        value >> std::ws;
+        if (!value.eof()) {
+            return std::nullopt;
+        }
+        return seconds;
     }
 
     // =========================================
@@ -3152,7 +3234,11 @@ class GameScene : public IScene {
 
         goalEntity_ = e;
         stageOwnedEntities_.push_back(e);
-        auto goalHandle = EffekseerManager::GetInstance().PlayEffectSafe("Goal", diffPosition, {1.0f, 1.0f, 1.0f}, true);
+        PlayGoalEffect(diffPosition);
+    }
+
+    void PlayGoalEffect(const DirectX::XMFLOAT3 &position) {
+        auto goalHandle = EffekseerManager::GetInstance().PlayEffectSafe("Goal", position, {1.0f, 1.0f, 1.0f}, true);
         goalEffectHandle_ = goalHandle.value_or(-1);
     }
 
@@ -3536,31 +3622,21 @@ class GameScene : public IScene {
                                      .With<StaticCollider>()
                                      .Build();
 
-        // -------------------------------------------------------------
-        // 加速板の常時再生エフェクト ("DashBoard") を再生
-        // -------------------------------------------------------------
-        {
-            // エフェクトの再生位置はモデルと同じ(あるいは少し上げる？)
-            // ここではモデルの中心位置(=transform.position)に合わせる
-            DirectX::XMFLOAT3 effectPos = adjustedPos;
-            effectPos.y += 0.2f; // 床に埋まらないように少し上げる
-
-            auto handleOpt = EffekseerManager::GetInstance().PlayEffectSafe("DashBoard", effectPos, {1.0f, 1.0f, 1.0f}, true);
-            if (handleOpt) {
-                int handle = *handleOpt;
-                
-                // エフェクトの向きを加速板に合わせる
-                // visualYawDeg はモデルの見た目の角度 (Y軸回転)
-                EffekseerManager::GetInstance().SetEffectRotation(handle, {0.0f, visualYawDeg, 0.0f});
-
-                // コンポーネントにハンドを保存
-                if (auto *dbStatus = world.TryGet<DashBoardStatus>(dashBoardEntity)) {
-                    dbStatus->effectHandle = handle;
-                }
-            }
+        if (auto *board = world.TryGet<DashBoardStatus>(dashBoardEntity)) {
+            PlayDashBoardEffect(*board, transform);
         }
-
         stageOwnedEntities_.push_back(dashBoardEntity);
+    }
+
+    static void PlayDashBoardEffect(DashBoardStatus &status, const Transform &transform) {
+        DirectX::XMFLOAT3 position = transform.position;
+        position.y += 0.2f; // 床に埋まらないように少し上げる
+        auto &effects = EffekseerManager::GetInstance();
+        auto handle = effects.PlayEffectSafe("DashBoard", position, {1.0f, 1.0f, 1.0f}, true);
+        status.effectHandle = handle.value_or(-1);
+        if (handle) {
+            effects.SetEffectRotation(*handle, transform.rotation);
+        }
     }
 
     void BakeStageLighting(World & /*world*/) {
@@ -3597,6 +3673,21 @@ class GameScene : public IScene {
     }
 
     void SetupStage(World &world, int stage) {
+        world.ForEach<StageProgress>([&](Entity, StageProgress &progress) {
+            const auto seconds = ReadRoomTime(progress);
+            if (!seconds) {
+                BeginStageSelectFade("World" + std::to_string(progress.worldCount) + "_StageSelect", world);
+                return;
+            }
+            world.ForEach<GameStatus>([&](Entity, GameStatus &stats) {
+                stats.roomTimeLimit = static_cast<float>(*seconds);
+                stats.elapsedTime = stats.roomTimeLimit;
+            });
+        });
+        if (isStageSelectFadeActive_) {
+            return;
+        }
+
         DEBUGLOG("SetupStage: destroying stageOwnedEntities_ count=" + std::to_string(stageOwnedEntities_.size()));
         // 既存のステージ所有エンティティを破棄
         for (const auto &entity : stageOwnedEntities_) {
@@ -3737,27 +3828,6 @@ class GameScene : public IScene {
                                         .Build();
                 stageOwnedEntities_.push_back(moveEntity);
             }
-
-            auto timeCsvPath = ResolveLimitTimePath(world, activeStagePtr->csvPath);
-            std::vector<vector<int>> stagetime;
-            float roomtime = 0.0f;
-
-            if (timeCsvPath) {
-                stagetime = LoadTimeCsv(*timeCsvPath);
-
-                if (stagetime.empty()) {
-                    DEBUGLOG("[Time] 制限時間CSVが空、または読み込みに失敗しました(仕様によりスキップ): " + *timeCsvPath);
-                }
-            } else {
-                DEBUGLOG("[Time] 制限時間CSVパスを解決できません(仕様によりスキップ): " + activeStagePtr->csvPath);
-            }
-            
-            world.ForEach<StageProgress>([&](Entity, StageProgress &sp) {
-                cfg_LimitTime = static_cast<float>(stagetime[0][sp.currentRoom - 1]);
-                world.ForEach<GameStatus>([&](Entity, GameStatus &gs) {
-                    gs.elapsedTime = cfg_LimitTime;
-                });
-                });
         }
 
         CreateStageMap(world, *activeStagePtr, stage);
@@ -3852,10 +3922,6 @@ class GameScene : public IScene {
     // =========================================
 
     void UpdateDelayedRespawn(float dt, World &world) {
-
-        if (auto *movement = world.TryGet<PlayerMovement>(playerEntity_)) {
-            movement->isCharging_ = false;
-        }
         if (!pendingRespawn_)
             return;
         // グローバルにも反映して他コンポーネントから参照可能に
@@ -3867,18 +3933,10 @@ class GameScene : public IScene {
             if (cfg_StartIntroPlayOnRespawn.Get()) {
                 StartStartIntroCamera(world);
             }
-            deathFadeVisible_ = false;
-            collisionZoomOffset_ = 0.0f;
-            collisionFocusBlend_ = 0.0f;
+            CancelRespawn(world);
             TriggerScenicMicroFlash(std::max(0.0f, cfg_ScenicMicroFlashLandingIntensity.Get()),
                                     std::max(0.0f, cfg_ScenicMicroFlashLandingDuration.Get()));
             TriggerScenicSERipple(0.7f);
-            if (auto *playerStatus = world.TryGet<PlayerStatus>(playerEntity_)) {
-                UpdateWallHitState(*playerStatus, PlayerStatus::WallHitState::Idle, "RespawnComplete");
-            }
-            pendingRespawn_ = false;
-            g_respawnPending = false;
-            respawnTimer_ = 0.0f;
         }
         if (auto *playerStatus = world.TryGet<PlayerStatus>(playerEntity_)) {
             if (playerStatus->wallHitState == PlayerStatus::WallHitState::Shaking) {
@@ -4367,7 +4425,6 @@ class GameScene : public IScene {
     bool stageClearActive_ = false;
     float stageClearTimer_ = 0.0f;
 
-    float pauseInputLock_ = 0.0f;
 
     DirectX::XMFLOAT3 cameraPosition_ = {0.0f, 30.0f, -7.0f};
     DirectX::XMFLOAT3 currentTarget_ = {0.0f, 0.0f, 0.0f};
@@ -4465,6 +4522,11 @@ class GameScene : public IScene {
 inline void GameScene_OnChargeStart(World &w) {
     if (g_GameScene) {
         g_GameScene->OnChargeStart(w);
+    }
+}
+inline void GameScene_OnChargeCancel(World &w) {
+    if (g_GameScene) {
+        g_GameScene->OnChargeCancel(w);
     }
 }
 inline void GameScene_OnChargeRelease(World &w, float chargeAmount01) {

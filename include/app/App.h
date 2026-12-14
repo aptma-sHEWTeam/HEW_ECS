@@ -231,11 +231,6 @@ struct App {
         DEBUGLOG("App::Init() 開始");
         DEBUGLOG("ウィンドウサイズ: " + std::to_string(width) + "x" + std::to_string(height) + " フルスクリーン: " + (fullscreen ? "Yes" : "No"));
 
-        // ConfigManager を最初に初期化して config.toml を生成/読み込み
-        // 実行フォルダ直下に Assets がある前提。無ければこの呼び出しだけで
-        // Assets/Settings/config.toml を新規作成する。
-        ConfigManager::Instance().Initialize("Assets");
-
         // P2: COM初期化モードを明示的に記録
         HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (SUCCEEDED(hrCom)) {
@@ -336,6 +331,12 @@ struct App {
                 continue;
             }
 
+#ifdef _DEBUG
+            world_.ForEach<GameUIUpdater>([&](Entity, GameUIUpdater &ui) {
+                ui.UpdateFrameRate(world_, deltaTime);
+            });
+#endif
+
             // デルタタイムの異常値チェック (Spiral of Death prevention)
             if (deltaTime > 0.25f) {
                 DEBUGLOG("[WARNING] 異常なdeltaTimeを検出: " + std::to_string(deltaTime) + "s (0.25sにクランプ)");
@@ -350,7 +351,6 @@ struct App {
             }
 
             // ========== UPDATE PHASE (Fixed Step) ==========
-            int fixedSteps = 0;
             while (accumulator >= fixedDeltaTime) {
                 auto updateStartTime = std::chrono::high_resolution_clock::now();
 
@@ -378,32 +378,9 @@ struct App {
                 }
 #endif // ENABLE_DEBUG_VISUALS
 
-                // ESCキーで終了（フォーカスがある場合のみ）
-                if (isWindowFocused_ && input_.GetKeyDown(VK_ESCAPE)) {
-                    DEBUGLOG_CATEGORY(DebugLog::Category::System, "ESCキーが押されました - アプリケーション終了要求（ユーザー操作）");
-                    PostQuitMessage(0);
-                }
-
-                // シーンの更新
-                // フォーカスがない場合は更新をスキップするか、ポーズ状態にするのが一般的だが
-                // ここでは元のロジックに従い、フォーカスがない場合はeffectiveDeltaTimeを0にするか、
-                // あるいはUpdate自体を呼ばないか。
-                // 元のロジック: float effectiveDeltaTime = isWindowFocused_ ? deltaTime : 0.0f;
-                // 固定ステップなので、Updateを呼ぶならfixedDeltaTimeを渡すべき。
-                // フォーカスがないときに時間を進めないなら、accumulatorを加算しない、あるいはここでスキップする。
-
-                // アニメーションシステムの更新
-                AnimationSystem::GetInstance().Update(world_, fixedDeltaTime);
-                fixedSteps++;
-
                 if (isWindowFocused_) {
                     try {
-                        // GameSceneにWorld参照を渡す（遅延リスポーンなどで使用）
-                        if (auto *gs = dynamic_cast<GameScene *>(sceneManager_.GetCurrentScene())) {
-                            gs->SetWorldRef(&world_);
-                        }
-                        sceneManager_.Update(world_, input_, fixedDeltaTime);
-                        world_.Tick(fixedDeltaTime * GetGlobalTimeScale());
+                        UpdateFixedStep(fixedDeltaTime);
                     } catch (const std::exception &e) {
                         DEBUGLOG("[CRITICAL ERROR] シーン更新中に例外が発生: " + std::string(e.what()));
                         PostQuitMessage(-1);
@@ -415,11 +392,6 @@ struct App {
                 auto updateEndTime = std::chrono::high_resolution_clock::now();
                 std::chrono::duration<float> updateDuration = updateEndTime - updateStartTime;
                 currentMetrics_.updateTime = updateDuration.count();
-            }
-
-            // 固定ステップが一度も実行されなかった場合でもアニメを進める（初期フレームのTポーズ回避）
-            if (fixedSteps == 0) {
-                AnimationSystem::GetInstance().Update(world_, std::min(accumulator, fixedDeltaTime));
             }
 
             // ========== RENDER PHASE (Variable Step) ==========
@@ -528,6 +500,30 @@ struct App {
     }
 
   private:
+    /** @brief 固定更新ごとに入力とシーンを処理し、ゲーム時間を一度だけ進める。 */
+    void UpdateFixedStep(float dt) {
+        auto *scene = sceneManager_.GetCurrentScene();
+        auto *title = dynamic_cast<TitleScene *>(scene);
+        if (input_.GetKeyDown(VK_ESCAPE) && !dynamic_cast<VideoScene *>(scene) &&
+            !(title && title->IsConfirmingRestart())) {
+            PostQuitMessage(0);
+            return;
+        }
+
+        if (auto *game = dynamic_cast<GameScene *>(scene)) {
+            game->SetWorldRef(&world_);
+        }
+        sceneManager_.Update(world_, input_, dt);
+        if (auto *game = dynamic_cast<GameScene *>(sceneManager_.GetCurrentScene())) {
+            if (game->IsPaused(world_)) {
+                return;
+            }
+        }
+        const float gameTime = dt * GetGlobalTimeScale();
+        world_.Tick(gameTime);
+        AnimationSystem::GetInstance().Update(world_, gameTime);
+    }
+
     void SetCursorHidden(bool hide) {
         if (isCursorHidden_ == hide) {
             return;

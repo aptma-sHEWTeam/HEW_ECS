@@ -103,19 +103,22 @@ inline void ResetPlayerToStart(World &w, Entity player, bool resetTimer = false)
             (spawnMin.z + spawnMax.z) * 0.5f};
 
         if (auto *tPlayer = w.TryGet<Transform>(player)) {
+            tPlayer->renderOffsetX = 0.0f;
             tPlayer->position = spawnPoint;
             EffekseerManager::GetInstance().PlayEffectSafe("WarpOut", tPlayer->position, {1.0f, 1.0f, 1.0f}, false);
         }
         // リスポーン時にアニメーションを安全な姿勢（Idle）へ戻す
-        AnimationTools::Play(w, player, AnimationConfig::Clips::PlayerIdle, true);
-
-        
+        AnimationTools::PlayPlayerModel(w, player, AnimationConfig::Clips::PlayerIdle, true);
+        if (auto *status = w.TryGet<PlayerStatus>(player)) {
+            status->wallHitState = PlayerStatus::WallHitState::Idle;
+        }
 
         if (auto *vPlayer = w.TryGet<PlayerVelocity>(player)) {
             vPlayer->velocity = DirectX::XMFLOAT2{0.0f, 0.0f};
             vPlayer->isBoosting = false;
             vPlayer->isDecelerating = false;
             vPlayer->boostSpeed = 0.0f;
+            vPlayer->isRotate = false;
             vPlayer->boostDir = DirectX::XMFLOAT2{0.0f, 0.0f};
         }
 
@@ -123,14 +126,22 @@ inline void ResetPlayerToStart(World &w, Entity player, bool resetTimer = false)
             pmPlayer->isCharging_ = false;
             pmPlayer->wasCharging_ = false;
             pmPlayer->wasChargingPrev_ = false;
+            pmPlayer->chargeTimer = 0.0f;
+            pmPlayer->releaseTimer = 0.0f;
+            pmPlayer->isRelease = false;
+            pmPlayer->isMaxCharging = false;
+            pmPlayer->postBoostInputBlockTimer_ = 0.0f;
             pmPlayer->ResetAngleHistory();
             pmPlayer->SwitchEffect(w, player, PlayerMovement::EffectState::Idle);
         }
 
         w.ForEach<GameStatus>([&](Entity, GameStatus &stats) {
             if (resetTimer) {
-                stats.elapsedTime = cfg_LimitTime;
+                stats.elapsedTime = stats.roomTimeLimit;
             }
+            stats.isDead = false;
+            stats.resetDone = false;
+            stats.fadeFinished = false;
             stats.waitingForPlayerMove = true;
             stats.timerRunning = false;
         });

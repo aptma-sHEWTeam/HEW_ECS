@@ -183,7 +183,7 @@ void ShadowRenderSystem::RenderShadows(GfxDevice& gfx, World& world, const XMFLO
                 XMConvertToRadians(t.rotation.x),
                 XMConvertToRadians(t.rotation.y),
                 XMConvertToRadians(t.rotation.z));
-            XMMATRIX T = XMMatrixTranslation(t.position.x, t.position.y, t.position.z);
+            XMMATRIX T = XMMatrixTranslation(t.position.x + t.renderOffsetX, t.position.y, t.position.z);
             XMMATRIX local = S * R * T;
 
             XMMATRIX worldMat = local;

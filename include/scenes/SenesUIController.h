@@ -55,10 +55,9 @@ struct GameUIUpdater : Behaviour {
     DirectX::XMFLOAT2 pauseLineImgSize_{15.0f, 350.0f};
     DirectX::XMFLOAT2 pauseSelectImgSize_{320.0f, 40.0f}; // select.pngのサイズ指定
     inline static ConfigVar<float> cfg_GameUIWarningThresholdSeconds{"Game.UI.Warning", "ThresholdSeconds", 3.0f, "ゲームUI: 警告表示を開始する残り時間(秒)"};
-    inline static ConfigVar<float> cfg_GameUIWarningPeriod{"Game.UI.Warning", "BlinkPeriod", 0.6f, "ゲームUI: 警告点滅周期(秒)"};
+    inline static PositiveConfigVar<float> cfg_GameUIWarningPeriod{"Game.UI.Warning", "BlinkPeriod", 0.6f, "ゲームUI: 警告点滅周期(秒)"};
     inline static ConfigVar<float> cfg_GameUIWarningOnTime{"Game.UI.Warning", "BlinkOnTime", 0.2f, "ゲームUI: 警告点滅の点灯時間(秒)"};
     inline static ConfigVar<float> cfg_GameUIWarningOverlayAlpha{"Game.UI.Warning", "OverlayAlpha", 0.35f, "ゲームUI: 警告オーバーレイアルファ"};
-    inline static ConfigVar<float> cfg_GameUIStartChargeMaxTime{"Game.UI.StartChargeBar", "MaxChargeTime", 0.6f, "ゲームUI: チャージバー最大時間(秒)"};
     inline static ConfigVar<float> cfg_GameUIStartChargeMaxWidth{"Game.UI.StartChargeBar", "MaxWidth", 250.0f, "ゲームUI: チャージバー最大幅"};
     inline static ConfigVar<float> cfg_GameUIPauseSelectOffsetX{"Game.UI.Pause.Select", "HoverOffsetX", -8.0f, "ゲームUI: Pauseセレクト表示Xオフセット"};
     inline static ConfigVar<float> cfg_GameUIPauseSelectOffsetY{"Game.UI.Pause.Select", "HoverOffsetY", 45.0f, "ゲームUI: Pauseセレクト表示Yオフセット"};
@@ -98,7 +97,7 @@ struct GameUIUpdater : Behaviour {
                 }
             }
             if (stats.fadeFinished && !stats.resetDone) {
-                stats.elapsedTime = cfg_LimitTime;
+                stats.elapsedTime = stats.roomTimeLimit;
                 stats.timerRunning = true;
 
                 stats.isDead = false;
@@ -155,10 +154,11 @@ struct GameUIUpdater : Behaviour {
 
             const float warningPeriod = cfg_GameUIWarningPeriod.Get();
             const float warningOnTime = cfg_GameUIWarningOnTime.Get();
-            while (warningBlinkTimer_ >= warningPeriod) {
-                warningBlinkTimer_ -= warningPeriod;
+            bool blinkOn = false;
+            if (shouldWarn && warningPeriod > 0.0f) {
+                warningBlinkTimer_ = std::fmod(warningBlinkTimer_, warningPeriod);
+                blinkOn = warningBlinkTimer_ < warningOnTime;
             }
-            const bool blinkOn = shouldWarn && (warningBlinkTimer_ < warningOnTime);
 
             if (auto *warningPanel = w.TryGet<UIPanel>(warningOverlayEntity_)) {
                 warningPanel->visible = blinkOn;
@@ -185,8 +185,7 @@ struct GameUIUpdater : Behaviour {
                     if (stats.StartChack) {
                         barTr->size.x = 0.0f;
                     } else {
-                        const float maxTime = cfg_GameUIStartChargeMaxTime.Get();
-                        float progress = std::clamp(pm.chargeTimer / maxTime, 0.0f, 1.0f);
+                        const float progress = pm.StartChargeProgress();
                         const float maxWidth = cfg_GameUIStartChargeMaxWidth.Get();
                         barTr->size.x = maxWidth * progress;
                     }
@@ -206,101 +205,6 @@ struct GameUIUpdater : Behaviour {
                 }
             }*/
 
-            //fps表示の更新
-            if (auto *fpsText = w.TryGet<UIText>(fpsTextEntity_)) {
-                float fps = (dt > 0.0f) ? (1.0f / dt) : 0.0f;
-                std::wstringstream ss;
-                ss << L"FPS: " << std::fixed << std::setprecision(1) << fps;
-                fpsText->text = ss.str();
-            }
-
-            //ポーズ表示の更新
-            if (auto *pauseImg = w.TryGet<UIImage>(pauseTextEntity_)) {
-                auto *pauseTransform = w.TryGet<UITransform>(pauseTextEntity_);
-                if (pauseTransform) {
-                    if (stats.isPaused) {
-                        pauseImg->opacity = 1.0f;
-                        pauseTransform->size = pauseTitleImgSize_;
-                    } else {
-                        pauseImg->opacity = 0.0f;
-                        pauseTransform->size = {0.0f, 0.0f};
-                    }
-                }
-            }
-
-            // 縦線の更新
-            if (auto *lineImg = w.TryGet<UIImage>(pauseLineEntity_)) {
-                if (auto *lineTr = w.TryGet<UITransform>(pauseLineEntity_)) {
-                    if (stats.isPaused) {
-                        lineImg->opacity = 1.0f;
-                        lineTr->size = pauseLineImgSize_;
-                    } else {
-                        lineImg->opacity = 0.0f;
-                        lineTr->size = {0.0f, 0.0f};
-                    }
-                }
-            }
-
-            const bool showPauseMenu = stats.isPaused;
-            if (auto *panel = w.TryGet<UIPanel>(pauseMenuPanelEntity_)) {
-                panel->visible = false;
-            }
-
-            bool anyHovered = false;
-            bool hasSelectTarget = false;
-            DirectX::XMFLOAT2 selectTargetPos{0.0f, 0.0f};
-            auto updateButtonVisible = [&](Entity buttonEntity, const std::wstring& normalPath, const std::wstring& hoverPath) {
-                if (auto *tr = w.TryGet<UITransform>(buttonEntity)) {
-                    tr->size = showPauseMenu ? pauseMenuButtonSize_ : DirectX::XMFLOAT2{0.0f, 0.0f};
-                }
-                if (auto *btn = w.TryGet<UIButton>(buttonEntity)) {
-                    btn->enabled = showPauseMenu;
-                }
-                if (auto *img = w.TryGet<UIImage>(buttonEntity)) {
-                    img->opacity = showPauseMenu ? 1.0f : 0.0f;
-                    
-                    if (showPauseMenu) {
-                        bool isHoveredOrPressed = false;
-                        if (auto *btnInfo = w.TryGet<UIButton>(buttonEntity)) {
-                            isHoveredOrPressed = (btnInfo->state == UIButton::State::Hovered || btnInfo->state == UIButton::State::Pressed);
-                        }
-                        
-                        // 画像切り替え
-                        img->filePath = isHoveredOrPressed ? hoverPath : normalPath;
-                        
-                        if (isHoveredOrPressed) {
-                            anyHovered = true;
-                            if (auto *btnTr = w.TryGet<UITransform>(buttonEntity)) {
-                                selectTargetPos = {btnTr->position.x + cfg_GameUIPauseSelectOffsetX.Get(),
-                                                   btnTr->position.y + cfg_GameUIPauseSelectOffsetY.Get()};
-                                hasSelectTarget = true;
-                            }
-                        }
-                    }
-                }
-            };
-
-            // オプションと終了は無効化されているため何もしないか、仮のパスを与える
-            updateButtonVisible(pauseResumeButtonEntity_, L"./Assets/Textures/UI/PausedUI/BackGame1.png", L"./Assets/Textures/UI/PausedUI/BackGame.png");
-            updateButtonVisible(pauseRetryButtonEntity_, L"./Assets/Textures/UI/PausedUI/Retray1.png", L"./Assets/Textures/UI/PausedUI/Retray.png");
-            updateButtonVisible(pauseStageSelectButtonEntity_, L"./Assets/Textures/UI/PausedUI/StageSelect1.png", L"./Assets/Textures/UI/PausedUI/StageSelect.png");
-            updateButtonVisible(pauseTitleButtonEntity_, L"./Assets/Textures/UI/PausedUI/BackTitle1.png", L"./Assets/Textures/UI/PausedUI/BackTitle.png");
-            
-            if (showPauseMenu && !anyHovered) {
-                if (auto *resumeBtn = w.TryGet<UIButton>(pauseResumeButtonEntity_)) {
-                    resumeBtn->state = UIButton::State::Hovered;
-                }
-                if (auto *resumeImg = w.TryGet<UIImage>(pauseResumeButtonEntity_)) {
-                    resumeImg->filePath = L"./Assets/Textures/UI/PausedUI/BackGame.png";
-                }
-                if (auto *resumeTr = w.TryGet<UITransform>(pauseResumeButtonEntity_)) {
-                    selectTargetPos = {resumeTr->position.x + cfg_GameUIPauseSelectOffsetX.Get(),
-                                       resumeTr->position.y + cfg_GameUIPauseSelectOffsetY.Get()};
-                    hasSelectTarget = true;
-                }
-            }
-            UpdatePauseSelectIndicator(w, showPauseMenu, hasSelectTarget, selectTargetPos, dt);
-            UpdateNonPauseUiOpacity(w, showPauseMenu);
         });
 
         // ステージの更新
@@ -321,6 +225,120 @@ struct GameUIUpdater : Behaviour {
         });
 
         // ルームの更新
+    }
+
+#ifdef _DEBUG
+    /** @brief 固定更新の周期ではなく、実際の描画間隔から FPS を表示する。 */
+    void UpdateFrameRate(World &world, float frameSeconds) {
+        if (frameSeconds <= 0.0f) {
+            return;
+        }
+        if (auto *text = world.TryGet<UIText>(fpsTextEntity_)) {
+            std::wstringstream ss;
+            ss << L"FPS: " << std::fixed << std::setprecision(1) << 1.0f / frameSeconds;
+            text->text = ss.str();
+        }
+    }
+#endif
+
+    /** @brief ポーズ中もゲームの時計とは独立して選択表示を更新する。 */
+    void UpdatePauseMenu(World &w, bool showPauseMenu, float dt) {
+        if (showPauseMenu) {
+            if (auto *warning = w.TryGet<UIPanel>(warningOverlayEntity_)) {
+                warning->visible = false;
+            }
+        }
+        if (auto *pauseImg = w.TryGet<UIImage>(pauseTextEntity_)) {
+            auto *pauseTransform = w.TryGet<UITransform>(pauseTextEntity_);
+            if (pauseTransform) {
+                if (showPauseMenu) {
+                    pauseImg->opacity = 1.0f;
+                    pauseTransform->size = pauseTitleImgSize_;
+                } else {
+                    pauseImg->opacity = 0.0f;
+                    pauseTransform->size = {0.0f, 0.0f};
+                }
+            }
+        }
+
+        // 縦線の更新
+        if (auto *lineImg = w.TryGet<UIImage>(pauseLineEntity_)) {
+            if (auto *lineTr = w.TryGet<UITransform>(pauseLineEntity_)) {
+                if (showPauseMenu) {
+                    lineImg->opacity = 1.0f;
+                    lineTr->size = pauseLineImgSize_;
+                } else {
+                    lineImg->opacity = 0.0f;
+                    lineTr->size = {0.0f, 0.0f};
+                }
+            }
+        }
+
+        if (auto *panel = w.TryGet<UIPanel>(pauseMenuPanelEntity_)) {
+            panel->visible = false;
+        }
+
+        bool anyHovered = false;
+        bool hasSelectTarget = false;
+        DirectX::XMFLOAT2 selectTargetPos{0.0f, 0.0f};
+        auto updateButtonVisible = [&](Entity buttonEntity, const std::wstring& normalPath, const std::wstring& hoverPath) {
+            if (auto *tr = w.TryGet<UITransform>(buttonEntity)) {
+                tr->size = {0.0f, 0.0f};
+                if (showPauseMenu) {
+                    tr->size = pauseMenuButtonSize_;
+                }
+            }
+            if (auto *btn = w.TryGet<UIButton>(buttonEntity)) {
+                btn->enabled = showPauseMenu;
+                if (!showPauseMenu) {
+                    btn->state = UIButton::State::Disabled;
+                }
+            }
+            if (auto *img = w.TryGet<UIImage>(buttonEntity)) {
+                img->opacity = 0.0f;
+
+                if (showPauseMenu) {
+                    img->opacity = 1.0f;
+                    bool isHoveredOrPressed = false;
+                    if (auto *btnInfo = w.TryGet<UIButton>(buttonEntity)) {
+                        isHoveredOrPressed = (btnInfo->state == UIButton::State::Hovered || btnInfo->state == UIButton::State::Pressed);
+                    }
+
+                    // 画像切り替え
+                    img->filePath = normalPath;
+                    if (isHoveredOrPressed) {
+                        img->filePath = hoverPath;
+                        anyHovered = true;
+                        if (auto *btnTr = w.TryGet<UITransform>(buttonEntity)) {
+                            selectTargetPos = {btnTr->position.x + cfg_GameUIPauseSelectOffsetX.Get(),
+                                               btnTr->position.y + cfg_GameUIPauseSelectOffsetY.Get()};
+                            hasSelectTarget = true;
+                        }
+                    }
+                }
+            }
+        };
+
+        updateButtonVisible(pauseResumeButtonEntity_, L"./Assets/Textures/UI/PausedUI/BackGame1.png", L"./Assets/Textures/UI/PausedUI/BackGame.png");
+        updateButtonVisible(pauseRetryButtonEntity_, L"./Assets/Textures/UI/PausedUI/Retray1.png", L"./Assets/Textures/UI/PausedUI/Retray.png");
+        updateButtonVisible(pauseStageSelectButtonEntity_, L"./Assets/Textures/UI/PausedUI/StageSelect1.png", L"./Assets/Textures/UI/PausedUI/StageSelect.png");
+        updateButtonVisible(pauseTitleButtonEntity_, L"./Assets/Textures/UI/PausedUI/BackTitle1.png", L"./Assets/Textures/UI/PausedUI/BackTitle.png");
+
+        if (showPauseMenu && !anyHovered) {
+            if (auto *resumeBtn = w.TryGet<UIButton>(pauseResumeButtonEntity_)) {
+                resumeBtn->state = UIButton::State::Hovered;
+            }
+            if (auto *resumeImg = w.TryGet<UIImage>(pauseResumeButtonEntity_)) {
+                resumeImg->filePath = L"./Assets/Textures/UI/PausedUI/BackGame.png";
+            }
+            if (auto *resumeTr = w.TryGet<UITransform>(pauseResumeButtonEntity_)) {
+                selectTargetPos = {resumeTr->position.x + cfg_GameUIPauseSelectOffsetX.Get(),
+                                   resumeTr->position.y + cfg_GameUIPauseSelectOffsetY.Get()};
+                hasSelectTarget = true;
+            }
+        }
+        UpdatePauseSelectIndicator(w, showPauseMenu, hasSelectTarget, selectTargetPos, dt);
+        UpdateNonPauseUiOpacity(w, showPauseMenu);
     }
 
   private:
@@ -532,11 +550,11 @@ struct GameUIUpdater : Behaviour {
     }
 
     void RefreshRoomCount(int world, int stage) {
-        if (cachedStage_ == stage)
+        if (cachedWorldCount == world && cachedStage_ == stage) {
             return;
+        }
+        cachedWorldCount = world;
         cachedStage_ = stage;
-        if (cachedWorldCount == world)
-            cachedWorldCount = world;
         cachedRoomCount_ = CountRoomsInStage(world, stage);
     }
 

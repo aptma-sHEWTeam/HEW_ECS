@@ -28,8 +28,6 @@ void ConfigManager::Initialize(const std::string& assetPath) {
 
     // Always load TOML regardless of build type
     LoadTOML();
-    // If config.toml was missing or some vars were missing, m_IsDirty will be true.
-    // In that case we must create/save config.toml unconditionally so it always exists.
     if (m_IsDirty) {
         SaveTOML();
         m_IsDirty = false;
@@ -130,8 +128,6 @@ void ConfigManager::LoadTOML() {
 
     std::ifstream file(tomlPath);
     if (!file.is_open()) {
-        // File path exists but couldn't be opened; mark dirty so we can try to recreate it.
-        m_IsDirty = true;
         return;
     }
 
@@ -161,18 +157,15 @@ void ConfigManager::LoadTOML() {
 
     m_LastWriteTime = fs::last_write_time(tomlPath);
 
-    // Apply to vars
-    bool missingVars = false;
-    for (auto* var : m_Vars) {
-        if (parsedData.count(var->GetSection()) && parsedData[var->GetSection()].count(var->GetName())) {
-            var->SetValueFromString(parsedData[var->GetSection()][var->GetName()]);
-        } else {
-            missingVars = true;
+    for (auto *var : m_Vars) {
+        const auto section = parsedData.find(var->GetSection());
+        if (section == parsedData.end()) {
+            continue;
         }
-    }
-
-    if (missingVars) {
-        m_IsDirty = true;
+        const auto entry = section->second.find(var->GetName());
+        if (entry != section->second.end()) {
+            var->SetValueFromString(entry->second);
+        }
     }
 }
 

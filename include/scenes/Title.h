@@ -131,7 +131,7 @@ class TitleScene : public IScene {
     //フェード関連
     inline static ConfigVar<float> cfg_FadeSizeW{"Title.Fade", "Width", 1280.0f, "タイトル: フェードUIの幅"};
     inline static ConfigVar<float> cfg_FadeSizeH{"Title.Fade", "Height", 720.0f, "タイトル: フェードUIの高さ"};
-    inline static ConfigVar<float> cfg_FadeSecondsPerFrame{"Title.Fade", "SecondsPerFrame", 0.1f, "タイトル: フェードアニメ1フレーム時間(秒)"};
+    inline static PositiveConfigVar<float> cfg_FadeSecondsPerFrame{"Title.Fade", "SecondsPerFrame", 0.1f, "タイトル: フェードアニメ1フレーム時間(秒)"};
     inline static ConfigVar<std::string> cfg_FadeTexturePath{"Title.Fade", "TexturePath", "./Assets/Textures/Fade/tex_fade.png", "タイトル: フェードテクスチャ"};
 
     // 宇宙飛行士UI - InitSceneへ移動
@@ -139,7 +139,15 @@ class TitleScene : public IScene {
 
     Camera GetCameraTitle() const { return camera_; }
    
+    /** @brief 進行を初期化する確認中は Esc をキャンセルとして扱う。 */
+    bool IsConfirmingRestart() const {
+        return confirmingRestart_;
+    }
+
     void OnEnter(World &world) override {
+        currentSelect = Start;
+        confirmingRestart_ = false;
+        restartSelected_ = false;
         // 既存実装そのまま
         bool hasGameStatus = false;
         world.ForEach<GameStatus>([&](Entity, GameStatus &) { hasGameStatus = true; });
@@ -248,7 +256,12 @@ class TitleScene : public IScene {
         isFading = true;
         menuRumbleTimer_ = 0.0f;
         menuRumbleActive_ = false;
+        stickUpPrev_ = false;
+        stickDownPrev_ = false;
         if (auto *pad = ServiceLocator::TryGet<GamepadSystem>()) {
+            const float y = pad->GetLeftStickY();
+            stickUpPrev_ = y > stickThreshold_;
+            stickDownPrev_ = y < -stickThreshold_;
             pad->SetVibration(0.0f, 0.0f);
         }
         StartFadeInNormal(world);
@@ -587,14 +600,11 @@ class TitleScene : public IScene {
         });
         UpdateMenuRumble(deltaTime);
 
-        bool upPressd = input.GetKeyDown(VK_UP);
-        bool downPressd = input.GetKeyDown(VK_DOWN);
+        bool upPressed = input.GetKeyDown(VK_UP);
+        bool downPressed = input.GetKeyDown(VK_DOWN);
 
         bool fadeFinished = false;
-        bool worldTicked = false;
         if (isFading) {
-            world.Tick(deltaTime);
-            worldTicked = true;
             if (auto *anim = world.TryGet<SpriteSheetAnimation>(fadeEntity_)) {
                 if (anim->isFinished) {
                     fadeFinished = true;
@@ -609,28 +619,40 @@ class TitleScene : public IScene {
 
         GamepadSystem *pad = ServiceLocator::TryGet<GamepadSystem>();
         if (pad) {
-            float pady = pad->GetLeftStickY();
-            bool dpadUp = pad->GetButton(GamepadSystem::Button_DPad_Up);
-            bool dpadDown = pad->GetButton(GamepadSystem::Button_DPad_Down);
-        
-            if (pady > 0.8f && !stickUpPrev_)upPressd = true;
-            if (pady < -0.8f && !stickDownPrev_)downPressd = true;
-            if (dpadUp && !dpadUpPrev_)upPressd = true;
-            if (dpadDown && !dpadDownPrev_)downPressd = true;
-
-            stickUpPrev_ = (pady > 0.8f);
-            stickDownPrev_ = (pady < -0.8f);
-            dpadUpPrev_ = dpadUp;
-            dpadDownPrev_ = dpadDown;
+            const float y = pad->GetLeftStickY();
+            const bool stickUp = y > stickThreshold_;
+            const bool stickDown = y < -stickThreshold_;
+            if ((stickUp && !stickUpPrev_) || pad->GetButtonDown(GamepadSystem::Button_DPad_Up)) {
+                upPressed = true;
+            }
+            if ((stickDown && !stickDownPrev_) || pad->GetButtonDown(GamepadSystem::Button_DPad_Down)) {
+                downPressed = true;
+            }
+            stickUpPrev_ = stickUp;
+            stickDownPrev_ = stickDown;
         }
 
-        if (upPressd) {
+        bool submit = input.GetKeyDown(VK_RETURN);
+        if (pad && pad->GetAnyButtonDown({GamepadSystem::Button_A, GamepadSystem::Button_Start})) {
+            submit = true;
+        }
+
+        if (confirmingRestart_) {
+            UpdateRestartConfirmation(world, input, pad, upPressed, downPressed, submit);
+            return;
+        }
+        if (isTransitioning_ || (upPressed && downPressed)) {
+            upPressed = false;
+            downPressed = false;
+        }
+
+        if (upPressed) {
             currentSelect = (currentSelect - 1 + 3) % 3;
             SOUND_SYS.PlaySE(cfg_SelectMP3Pass,true);
             TriggerMenuRumble(std::clamp(cfg_ControllerRumbleNavigateStrength.Get(), 0.0f, 1.0f),
                               std::max(0.0f, cfg_ControllerRumbleNavigateDuration.Get()));
         }
-        if (downPressd) {
+        if (downPressed) {
             currentSelect = (currentSelect + 1) % 3;
             SOUND_SYS.PlaySE(cfg_SelectMP3Pass,true);
             TriggerMenuRumble(std::clamp(cfg_ControllerRumbleNavigateStrength.Get(), 0.0f, 1.0f),
@@ -702,47 +724,21 @@ class TitleScene : public IScene {
         }
 
 
-        if (!isTransitioning_) {
-            bool trigger = input.GetKeyDown(VK_RETURN);
-            
-            GamepadSystem *padsystem = ServiceLocator::TryGet<GamepadSystem>();
-
-
-            if (padsystem && padsystem->GetAnyButtonDown({GamepadSystem::Button_A, GamepadSystem::Button_Start})) {
-                switch (currentSelect) {
-                    case Start:
-                        SOUND_SYS.PlaySE(cfg_EnterMP3Pass,false);
-                        StageSave::Load();
-                        // 保存ワールドに応じた遷移先を設定
-                        pendingSelectScene_ = "World" + std::to_string(StageSave::GetLastWorld()) + "_StageSelect";
-                        DEBUGLOG("Start: 遷移先=" + pendingSelectScene_);
-                        trigger = true;
-                        break;
-                    case Restart:
-                        SOUND_SYS.PlaySE(cfg_EnterMP3Pass,false);
-                        StageSave::Delete();
-                        StageSave::Load();
-                        // 新規開始は常にWorld1
-                        pendingSelectScene_ = "World1_StageSelect";
-                        DEBUGLOG("Restart: データ削除→World1");
-                        trigger = true;
-                        break;
-                    case Exit:
-                        DEBUGLOG("Game End!");
-                        PostQuitMessage(0);
-                        break;
-                }
+        if (!isTransitioning_ && submit) {
+            switch (currentSelect) {
+            case Start:
+                StageSave::Load();
+                BeginStageSelection(world, StageSave::GetLastWorld());
+                break;
+            case Restart:
+                confirmingRestart_ = true;
+                restartSelected_ = false;
+                break;
+            case Exit:
+                PostQuitMessage(0);
+                return;
             }
-            if (trigger) {
-                TriggerMenuRumble(std::clamp(cfg_ControllerRumbleSubmitStrength.Get(), 0.0f, 1.0f),
-                                  std::max(0.0f, cfg_ControllerRumbleSubmitDuration.Get()));
-                isTransitioning_ = true;
-                zoomTimer_ = 0.0f;
-                StartFadeOutNormal(world);
-                isFading = true;
-                DEBUGLOG("Camera Zoom Start!");
-            }
-        } else {
+        } else if (isTransitioning_) {
             bool zoomFinished = UpdateCameraZoom(world, deltaTime);
             if (zoomFinished && (!isFading || fadeFinished)) {
                 if (auto *manager = ServiceLocator::TryGet<SceneManager>()) {
@@ -755,33 +751,10 @@ class TitleScene : public IScene {
         UpdateCameraBob(deltaTime);
         UpdateSkyboxRotation(deltaTime);
         UpdateSkyboxTransform(world);
-        UpdateSkyboxTransform(world);
         UpdateSkyboxTexture(world);
 
 
-         if (!worldTicked) {
-             world.Tick(deltaTime);
-         }
-
-        //サウンドの音量設定の更新
         SOUND_SYS.UpdateVolume();
-
-        /*if (input.GetKeyDown(VK_RETURN)) {
-            DEBUGLOG("Enter pressed!");
-            if (auto *maneger = ServiceLocator::TryGet<SceneManager>()) {
-                maneger->ChangeSceneWithTransition("World1_StageSelect", world, TransitionDirection::Forward);
-            }
-        }
-
-        
-        if (padsystem) {
-            if (padsystem->GetAnyButtonDown({GamepadSystem::Button_A, GamepadSystem::Button_Start})) {
-                DEBUGLOG("Enter pressed!");
-                if (auto *maneger = ServiceLocator::TryGet<SceneManager>()) {
-                    maneger->ChangeSceneWithTransition("World1_StageSelect", world, TransitionDirection::Forward);
-                }
-            }
-        }*/
     }
 
     void OnRender(World &world) override {
@@ -803,6 +776,9 @@ class TitleScene : public IScene {
                 MeshRenderer renderer;
                 sys.Render(world);
             });
+        }
+        if (confirmingRestart_) {
+            DrawRestartConfirmation();
         }
 
         SOUND_SYS.PlayBGM(cfg_TitleMP3Pass);
@@ -853,6 +829,48 @@ class TitleScene : public IScene {
 
 
   private:
+    bool confirmingRestart_ = false;
+    bool restartSelected_ = false;
+
+    /** @brief 決定したワールドへの遷移を開始する。 */
+    void BeginStageSelection(World &world, int worldNumber) {
+        pendingSelectScene_ = "World" + std::to_string(worldNumber) + "_StageSelect";
+        SOUND_SYS.PlaySE(cfg_EnterMP3Pass, false);
+        TriggerMenuRumble(std::clamp(cfg_ControllerRumbleSubmitStrength.Get(), 0.0f, 1.0f),
+                          std::max(0.0f, cfg_ControllerRumbleSubmitDuration.Get()));
+        isTransitioning_ = true;
+        zoomTimer_ = 0.0f;
+        StartFadeOutNormal(world);
+        isFading = true;
+    }
+
+    /** @brief 確認画面で初期化を選び、もう一度決定した場合だけ進行を消す。 */
+    void UpdateRestartConfirmation(World &world, InputSystem &input, GamepadSystem *pad,
+                                   bool upPressed, bool downPressed, bool submit) {
+        if (input.GetKeyDown(VK_ESCAPE) || input.GetKeyDown('B') ||
+            (pad && pad->GetButtonDown(GamepadSystem::Button_B))) {
+            confirmingRestart_ = false;
+            return;
+        }
+        if (upPressed && downPressed) {
+            return;
+        }
+        if (upPressed || downPressed) {
+            restartSelected_ = !restartSelected_;
+            SOUND_SYS.PlaySE(cfg_SelectMP3Pass, true);
+            return;
+        }
+        if (submit) {
+            confirmingRestart_ = false;
+            if (restartSelected_) {
+                StageSave::Delete();
+                BeginStageSelection(world, 1);
+            }
+        }
+    }
+
+    void DrawRestartConfirmation();
+
     struct SceneOwnedTag : IComponent {};
 
     void TriggerMenuRumble(float strength, float duration) {
@@ -1007,8 +1025,7 @@ class TitleScene : public IScene {
     int currentSelect = 0;
     bool stickUpPrev_ = false;
     bool stickDownPrev_ = false;
-    bool dpadUpPrev_ = false;
-    bool dpadDownPrev_ = false;
+    static constexpr float stickThreshold_ = 0.8f;
     float menuRumbleTimer_ = 0.0f;
     bool menuRumbleActive_ = false;
 

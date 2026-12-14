@@ -1,4 +1,6 @@
 ﻿#pragma once
+#include <charconv>
+#include <cmath>
 #include <string>
 #include <functional>
 #include "ConfigManager.h"
@@ -44,12 +46,27 @@ public:
     std::string GetComment() const override { return m_Comment; }
 
     void SetValueFromString(const std::string& value) override {
-        if constexpr (std::is_same_v<T, int>) {
-            m_Value = std::stoi(value);
-        } else if constexpr (std::is_same_v<T, float>) {
-            m_Value = std::stof(value);
+        if constexpr (std::is_same_v<T, int> || std::is_same_v<T, float>) {
+            T parsed{};
+            const char *start = value.data();
+            const char *end = start + value.size();
+            if (!value.empty() && *start == '+') {
+                ++start;
+                if (start == end || *start == '-') {
+                    return;
+                }
+            }
+            const auto result = std::from_chars(start, end, parsed);
+            if (result.ec != std::errc{} || result.ptr != end || !std::isfinite(parsed)) {
+                return;
+            }
+            m_Value = parsed;
         } else if constexpr (std::is_same_v<T, bool>) {
-            m_Value = (value == "true" || value == "1");
+            if (value == "true" || value == "1") {
+                m_Value = true;
+            } else if (value == "false" || value == "0") {
+                m_Value = false;
+            }
         } else if constexpr (std::is_same_v<T, std::string>) {
             m_Value = value;
         }
@@ -93,4 +110,19 @@ private:
     T m_Value;
     T m_DefaultValue;
     std::string m_Comment;
+};
+
+/** @brief 時間や画面寸法など、0以下では動作しない項目の読み込み。 */
+template <typename T>
+class PositiveConfigVar final : public ConfigVar<T> {
+public:
+    using ConfigVar<T>::ConfigVar;
+
+    void SetValueFromString(const std::string &value) override {
+        const T previous = this->Get();
+        ConfigVar<T>::SetValueFromString(value);
+        if (this->Get() <= 0) {
+            ConfigVar<T>::operator=(previous);
+        }
+    }
 };

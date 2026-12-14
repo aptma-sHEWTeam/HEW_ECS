@@ -161,8 +161,6 @@ public:
 
     void Resize(uint32_t w, uint32_t h) {
         if (width_ == w && height_ == h) return;
-        width_ = w;
-        height_ = h;
 
         if (context_) {
             context_->OMSetRenderTargets(0, nullptr, nullptr);
@@ -178,8 +176,11 @@ public:
             HRESULT hr = swap_->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
             if (FAILED(hr)) {
                 DEBUGLOG_ERROR("Failed to resize swap chain buffers");
+                createBackbufferResources();
                 return;
             }
+            width_ = w;
+            height_ = h;
             createBackbufferResources();
         }
     }

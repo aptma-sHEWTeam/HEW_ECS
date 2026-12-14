@@ -41,26 +41,29 @@ const BYTE CMP_MATCH = 0;
  */
 HRESULT SoundSystem::Init()
 {
-	HRESULT hr = E_FAIL;
+    // タイトルへ戻ったときも、再生中のボイスと同じエンジンを使う。
+    if (m_pMasterVoice) {
+        return S_OK;
+    }
 
-	// COMオブジェクト初期化
-	hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-	if (FAILED(hr))
-	{
-		return hr;
-	}
+    HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(hr)) {
+        return hr;
+    }
 
-	// XAUDIO2初期化
-	hr = XAudio2Create(&m_pXAudio);
-	if (FAILED(hr))
-	{
-		return hr;
-	}
+    hr = XAudio2Create(&m_pXAudio);
+    if (FAILED(hr)) {
+        CoUninitialize();
+        return hr;
+    }
 
-	// マスターボイス(ソース)作成
-	hr = m_pXAudio->CreateMasteringVoice(&m_pMasterVoice);
-
-	return hr;
+    hr = m_pXAudio->CreateMasteringVoice(&m_pMasterVoice);
+    if (FAILED(hr)) {
+        m_pXAudio->Release();
+        m_pXAudio = nullptr;
+        CoUninitialize();
+    }
+    return hr;
 }
 
 /**
@@ -68,20 +71,30 @@ HRESULT SoundSystem::Init()
  */
 void SoundSystem::Uninit()
 {
-    for (auto &pair : m_soundMap) {
-        delete[] pair.second.pBuffer;
-	}
-    m_soundMap.clear();
+    // 再生中のボイスが参照している音声データは、ボイスを破棄するまで保持する。
+    StopBGM();
+    for (auto &pair : m_seVoices) {
+        if (pair.second) {
+            pair.second->Stop();
+            pair.second->DestroyVoice();
+        }
+    }
+    m_seVoices.clear();
 
-	if (m_pMasterVoice) {
+    if (m_pMasterVoice) {
         m_pMasterVoice->DestroyVoice();
         m_pMasterVoice = nullptr;
-	}
+    }
     if (m_pXAudio) {
         m_pXAudio->Release();
         m_pXAudio = nullptr;
-	}
-    CoUninitialize();
+        CoUninitialize();
+    }
+
+    for (auto &pair : m_soundMap) {
+        delete[] pair.second.pBuffer;
+    }
+    m_soundMap.clear();
 }
 
 /**

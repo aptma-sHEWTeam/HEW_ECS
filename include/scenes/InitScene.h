@@ -49,7 +49,6 @@ public:
         });
 
         if (isFading_) {
-            world.Tick(deltaTime);
             bool fadeFinished = false;
             if (auto* anim = world.TryGet<SpriteSheetAnimation>(fadeEntity_)) {
                 if (anim->isFinished && !anim->isPlaying) {
@@ -72,24 +71,18 @@ public:
             return;
         }
 
+        animationTimer_ += deltaTime;
         // 10%ごとの待機処理
         if (isInStepWait_) {
             stepWaitTimer_ += deltaTime;
-            
-            // 待機中もアニメーションは更新
-            animationTimer_ += deltaTime;
-            UpdateProgressUI(world);
-
             if (stepWaitTimer_ < 0.2f) {
+                UpdateProgressUI(world);
                 return;
             }
             // 待機終了
             isInStepWait_ = false;
             stepWaitTimer_ = 0.0f;
         }
-
-        // 通常時アニメーション更新
-        animationTimer_ += deltaTime;
 
         // タスク実行（1フレームに1つ）
         // ※必要に応じて複数実行してロード速度を調整可
@@ -133,6 +126,11 @@ public:
             // しかしTitle.hを真似るのが安全。
             sys.Render(world);
         });
+    }
+
+    void OnResize(uint32_t width, uint32_t height) override {
+        textSystem_.OnResize();
+        imageSystem_.OnResize();
     }
 
     void OnExit(World& world) override {
@@ -201,11 +199,10 @@ private:
     inline static ConfigVar<float> cfg_AstronautScale{"Init.Astronaut", "Scale", 1.7f, "ロード画面: 宇宙飛行士 スケール"};
 
     void SetupUI(World& world) {
-        auto* gfx = ServiceLocator::TryGet<GfxDevice>();
-        float width = gfx ? static_cast<float>(gfx->Width()) : 1280.0f;
-
-        float height = gfx ? static_cast<float>(gfx->Height()) : 720.0f;
-
+        const float width = 1280.0f;
+        const float height = 720.0f;
+        textSystem_.SetLogicalSize(width, height);
+        imageSystem_.SetLogicalSize(width, height);
         // テキストフォーマット作成
         TextSystem::TextFormat fmt;
         fmt.fontSize = 40.0f;
@@ -225,12 +222,6 @@ private:
         // Canvas作成
         Entity canvas = world.Create().With<UICanvas>().Build();
         uiEntities_.push_back(canvas);
-        if (auto* sys = world.TryGet<UIRenderSystem>(uiSystemEntity_)) {
-            sys->SetTextSystem(&textSystem_);
-            sys->SetImageSystem(&imageSystem_);
-            sys->SetScreenSize(width, height);
-        }
-        uiEntities_.push_back(uiSystemEntity_);
 
         // 背景（黒）
         {
@@ -333,11 +324,13 @@ private:
 
         auto* tf = world.TryGet<UITransform>(astronautEntity_);
         if (tf) {
-            auto* gfx = ServiceLocator::TryGet<GfxDevice>();
-            float screenW = gfx ? static_cast<float>(gfx->Width()) : 1280.0f;
-            float screenH = gfx ? static_cast<float>(gfx->Height()) : 720.0f;
+            const auto *canvas = world.TryGet<UIRenderSystem>(uiSystemEntity_);
+            if (!canvas) {
+                return;
+            }
+            const float screenW = canvas->screenWidth_;
+            const float screenH = canvas->screenHeight_;
 
-            // 左から右へ (0% -> 100%)
             // 右から左へ (0% -> 100%)
             float startX = screenW + 300.0f;
             float endX = -300.0f;
@@ -409,14 +402,6 @@ private:
             auto& rm = ServiceLocator::Get<ResourceManager>();
             rm.GetModel(AnimationConfig::Paths::PlayerModel);
         });
-        // Player Animations
-        AddTask([this]() {
-            auto& rm = ServiceLocator::Get<ResourceManager>(); // ModelLoader内部でキャッシュされないならResourceManager経由であるべきだが、AnimationはResourceManagerにない？
-            // AnimationLoaderはModelLoader::LoadAnimationを使う。これのキャッシュ機構は現状ないかもしれないが、
-            // ファイルIOのコストをここで払う。
-            ModelLoader::LoadAnimation(AnimationConfig::Paths::PlayerAnimTitle);
-        });
-        
         // Stage Objects
         AddTask([this]() {
             auto& rm = ServiceLocator::Get<ResourceManager>();

@@ -16,7 +16,7 @@
 #include "graphics/StageSave.h"
 #include <algorithm>
 
-inline static ConfigVar<float> cfg_FadeFrameTime{"Fade.Out", "FadeFrameTime", 0.01f, "フェードアウト1フレームの時間（秒）"};
+inline static PositiveConfigVar<float> cfg_FadeFrameTime{"Fade.Out", "FadeFrameTime", 0.01f, "フェードアウト1フレームの時間（秒）"};
 inline static ConfigVar<float> cfg_GameUI_HudFontSize{"Game.UI.TextFormat", "HudFontSize", 24.0f, "ゲームUI: HUDフォントサイズ"};
 inline static ConfigVar<float> cfg_GameUI_PauseFontSize{"Game.UI.TextFormat", "PauseFontSize", 72.0f, "ゲームUI: Pauseフォントサイズ"};
 inline static ConfigVar<float> cfg_GameUI_ButtonFontSize{"Game.UI.TextFormat", "ButtonFontSize", 20.0f, "ゲームUI: Buttonフォントサイズ"};
@@ -39,8 +39,8 @@ inline static ConfigVar<float> cfg_GameUI_TimerPosX{"Game.UI.TimerImage", "PosX"
 inline static ConfigVar<float> cfg_GameUI_TimerPosY{"Game.UI.TimerImage", "PosY", -6.0f, "ゲームUI: タイマー画像Y"};
 inline static ConfigVar<float> cfg_GameUI_TimerWidth{"Game.UI.TimerImage", "Width", 2000.0f, "ゲームUI: タイマー画像幅"};
 inline static ConfigVar<float> cfg_GameUI_TimerHeight{"Game.UI.TimerImage", "Height", 200.0f, "ゲームUI: タイマー画像高さ"};
-inline static ConfigVar<int> cfg_GameUI_TimerFrameCount{"Game.UI.TimerImage", "FrameCount", 131, "ゲームUI: タイマー画像フレーム数"};
-inline static ConfigVar<float> cfg_GameUI_TimerFrameTime{"Game.UI.TimerImage", "FrameTime", 0.1f, "ゲームUI: タイマー画像フレーム時間"};
+inline static PositiveConfigVar<int> cfg_GameUI_TimerFrameCount{"Game.UI.TimerImage", "FrameCount", 131, "ゲームUI: タイマー画像フレーム数"};
+inline static PositiveConfigVar<float> cfg_GameUI_TimerFrameTime{"Game.UI.TimerImage", "FrameTime", 0.1f, "ゲームUI: タイマー画像フレーム時間"};
 inline static ConfigVar<int> cfg_GameUI_TimerColumns{"Game.UI.TimerImage", "Columns", 16, "ゲームUI: タイマー画像列数"};
 inline static ConfigVar<int> cfg_GameUI_TimerRows{"Game.UI.TimerImage", "Rows", 16, "ゲームUI: タイマー画像行数"};
 
@@ -414,14 +414,14 @@ void GameScene::CreateUI(World &world, float screenWidth, float screenHeight) {
     stageText[0].formatId = "roomNumber";
     stageText[0].outlineColor = {1.0f, 1.0f, 1.0f, 1.0f};
     stageText[0].outlineThickness = cfg_GameUI_StageCounterOutline.Get();
-    stageText[0].fillTexturePath = L"./Assets/Textures/RoomNo/UI-2-color.png";
+    stageText[0].fillTexturePath = L"./Assets/Textures/RoomNo/alpha_version/UI-2-color.png";
 
     stageText[1].text = {L"0"};
     stageText[1].color = {cfg_GameUI_StageCounterColorR.Get(), cfg_GameUI_StageCounterColorG.Get(), cfg_GameUI_StageCounterColorB.Get(), 1.0f};
     stageText[1].formatId = "roomNumber";
     stageText[1].outlineColor = {1.0f, 1.0f, 1.0f, 1.0f};
     stageText[1].outlineThickness = cfg_GameUI_StageCounterOutline.Get();
-    stageText[1].fillTexturePath = L"./Assets/Textures/RoomNo/UI-2-color.png";
+    stageText[1].fillTexturePath = L"./Assets/Textures/RoomNo/alpha_version/UI-2-color.png";
 
     UITransform stageTransform[2];
     stageTransform[0].position = {screenWidth - cfg_GameUI_StageCounterRightMargin.Get(), cfg_GameUI_StageCounterPosY.Get()};
@@ -710,15 +710,7 @@ void GameScene::CreateUI(World &world, float screenWidth, float screenHeight) {
         }
         if (auto *b = world.TryGet<UIButton>(pauseRetryBtn)) {
             b->onClick = [this, wptr]() {
-                wptr->ForEach<GameStatus>([](Entity, GameStatus &s) { s.isPaused = false; s.resetDone = false; });
-                if (wptr->IsAlive(playerEntity_)) {
-                    ResetPlayerToStart(*wptr, playerEntity_, true);
-                }
-                pendingRespawn_ = false;
-                g_respawnPending = false;
-                respawnTimer_ = 0.0f;
-                deathFadeVisible_ = false;
-                StartFadeInNormal(*wptr);
+                RetryRoom(*wptr);
             };
         }
         if (auto *b = world.TryGet<UIButton>(pauseTitleBtn)) {
@@ -812,7 +804,7 @@ void GameScene::CreateUI(World &world, float screenWidth, float screenHeight) {
     // 元の tex_fadekorigori.png (77760x4320) は巨大すぎてパフォーマンスに悪影響があるため、
     // tex_fade.png (通常のフェード用) で代用する。
     UIImage deathFade{L"./Assets/Textures/Fade/tex_fadekorigori.png"};
-    deathFade.opacity = 1.0f;
+    deathFade.opacity = 0.0f;
     deathFade.keepAspect = true;
     deathFade.aspectFill = true;
     deathFade.overlay = true;

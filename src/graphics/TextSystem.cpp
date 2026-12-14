@@ -491,7 +491,22 @@ void TextSystem::DrawText(const TextParams &params) {
         drawTextWithBrush(brush, offsetX, offsetY);
     };
 
-    if (params.outlineThickness > 0.0f && params.outlineColor.w > 0.0f) {
+    // 縁を8方向に描くため、共通の透明度は合成後に一度だけ適用する。
+    auto fill = params.color;
+    auto outline = params.outlineColor;
+    const bool fadeTogether = params.outlineThickness > 0.0f && fill.w == outline.w && fill.w < 1.0f;
+    if (fadeTogether) {
+        if (fill.w <= 0.0f) {
+            return;
+        }
+        auto layer = D2D1::LayerParameters1();
+        layer.opacity = fill.w;
+        d2dContext_->PushLayer(layer, nullptr);
+        fill.w = 1.0f;
+        outline.w = 1.0f;
+    }
+
+    if (params.outlineThickness > 0.0f && outline.w > 0.0f) {
         const float t = params.outlineThickness;
         const float offsets[][2] = {
             {-t, 0.0f},
@@ -504,13 +519,14 @@ void TextSystem::DrawText(const TextParams &params) {
             {t, t},
         };
         for (const auto &offset : offsets) {
-            drawTextWithColor(params.outlineColor, offset[0], offset[1]);
+            drawTextWithColor(outline, offset[0], offset[1]);
         }
     }
 
     ID2D1Brush *fillBrush = nullptr;
     if (!params.fillTexturePath.empty()) {
         if (auto *bitmapBrush = GetOrCreateBitmapBrush(params.fillTexturePath)) {
+            bitmapBrush->SetOpacity(fill.w);
             bitmapBrush->SetTransform(D2D1::Matrix3x2F::Translation(params.x, params.y));
             fillBrush = bitmapBrush;
         }
@@ -519,7 +535,10 @@ void TextSystem::DrawText(const TextParams &params) {
     if (fillBrush) {
         drawTextWithBrush(fillBrush, 0.0f, 0.0f);
     } else {
-        drawTextWithColor(params.color, 0.0f, 0.0f);
+        drawTextWithColor(fill, 0.0f, 0.0f);
+    }
+    if (fadeTogether) {
+        d2dContext_->PopLayer();
     }
 }
 

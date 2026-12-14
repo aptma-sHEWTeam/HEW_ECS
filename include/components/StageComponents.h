@@ -582,7 +582,7 @@ struct GoalAttractor : Behaviour {
 
             // ゴールイン直後に制限時間をフルに戻して次ルームへ備える
             w.ForEach<GameStatus>([](Entity, GameStatus &stats) {
-                stats.elapsedTime = cfg_LimitTime;
+                stats.elapsedTime = stats.roomTimeLimit;
                 stats.timerRunning = false;                 
                 stats.waitingForPlayerMove = true;
             });

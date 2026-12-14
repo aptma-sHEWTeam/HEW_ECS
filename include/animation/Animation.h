@@ -309,39 +309,28 @@ struct SpriteSheetAnimation : Behaviour
 
     void OnUpdate(World& w, Entity self, float dt) override
     {
-        if (!isPlaying || frameCount <= 0)
+        if (!isPlaying || frameCount <= 0 || frameTime <= 0.0f) {
             return;
-
-        currentTime += dt;
-
-        if (currentTime >= frameTime)
-        {
-            currentTime -= frameTime;
-            currentFrame += playbackDirection;
-
-            if (playbackDirection >= 0) {
-                if (currentFrame >= frameCount) {
-                    if (isLooping) {
-                        currentFrame = 0;
-                    } else {
-                        currentFrame = frameCount - 1;
-                        isPlaying = false;
-                        isFinished = true;
-                    }
-                }
-            } else {
-                if (currentFrame < 0) {
-                    if (isLooping) {
-                        currentFrame = frameCount - 1;
-                    } else {
-                        currentFrame = 0;
-                        isPlaying = false;
-                        isFinished = true;
-                    }
-                }
-            }
         }
 
+        currentTime += dt;
+        const int steps = static_cast<int>(currentTime / frameTime);
+        if (steps == 0) {
+            return;
+        }
+        currentTime -= steps * frameTime;
+        currentFrame += steps * playbackDirection;
+        if (isLooping) {
+            currentFrame %= frameCount;
+            if (currentFrame < 0) {
+                currentFrame += frameCount;
+            }
+        } else if (currentFrame >= frameCount || currentFrame < 0) {
+            currentFrame = std::clamp(currentFrame, 0, frameCount - 1);
+            currentTime = 0.0f;
+            isPlaying = false;
+            isFinished = true;
+        }
         // UV配列サイズとframeCountの不一致を補正
         if (uv.size() != static_cast<size_t>(frameCount)) {
             UpdateUV();

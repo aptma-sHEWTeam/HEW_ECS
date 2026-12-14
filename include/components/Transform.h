@@ -104,6 +104,7 @@ struct Transform {
      * @note 単位系は特に定義されていませんが、通常メートル単位として扱います
      */
     DirectX::XMFLOAT3 position{ 0, 0, 5 };
+    float renderOffsetX = 0.0f; ///< 描画専用の横揺れ。衝突判定の座標には加えない。
     
     /**
      * @var rotation

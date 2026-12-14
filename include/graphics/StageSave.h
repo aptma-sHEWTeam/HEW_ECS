@@ -39,6 +39,10 @@ class StageSave {
   public:
     /// ファイルから読み込み（3行: maxClearedPss, lastWorld, lastStage + デスカウントファイル）
     static inline void Load() {
+        s_data.maxClearedPss = 0;
+        s_data.lastWorld = 1;
+        s_data.lastStage = 1;
+        LoadDeathCounts();
         std::ifstream ifs("Assets/Save/stage.txt");
         if (!ifs)
             return;
@@ -69,8 +73,6 @@ class StageSave {
             }
         }
 
-        // デスカウントファイル読み込み
-        LoadDeathCounts();
     }
 
     static inline void MarkPssCleared(int pss) {
@@ -266,11 +268,11 @@ class StageSave {
 
     /// デスカウントファイルから読み込み
     static inline void LoadDeathCounts() {
-        std::ifstream ifs("Assets/Save/deaths.txt");
-        if (!ifs) return;
         s_data.deathCounts.clear();
         s_data.topDeaths.clear();
         s_data.outOfRankDeaths.clear();
+        std::ifstream ifs("Assets/Save/deaths.txt");
+        if (!ifs) return;
         std::string line;
         while (std::getline(ifs, line)) {
             auto colonPos = line.find(':');

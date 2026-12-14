@@ -111,6 +111,11 @@ static std::string SanitizeFbxChannelName(const std::string &rawName) {
     return name;
 }
 
+/** @brief FBXの分解チャンネルで、未使用の成分に付く負時刻の単独キーを判定する。 */
+static bool IsFbxPlaceholderKey(bool isSplitChannel, unsigned int keyCount, double time) {
+    return isSplitChannel && keyCount == 1 && time < 0.0;
+}
+
 static ModelComponent::Keyframe &FindOrCreateKeyframe(std::vector<ModelComponent::Keyframe> &frames, float time) {
     constexpr float EPS = 1e-4f;
     for (auto &f : frames) {
@@ -646,9 +651,9 @@ static std::vector<ModelComponent::AnimationClip> BuildClipsFromAssimp(const aiS
             if (!ch)
                 continue;
 
-            std::string rawName = ch->mNodeName.C_Str();
-            std::string sanitizedName = SanitizeFbxChannelName(rawName);
-
+            const std::string rawName = ch->mNodeName.C_Str();
+            const std::string sanitizedName = SanitizeFbxChannelName(rawName);
+            const bool isSplitChannel = rawName != sanitizedName;
             auto &boneAnim = boneAnimMap[sanitizedName];
             if (boneAnim.boneName.empty()) {
                 boneAnim.boneName = sanitizedName;
@@ -660,6 +665,9 @@ static std::vector<ModelComponent::AnimationClip> BuildClipsFromAssimp(const aiS
             // 位置キー
             for (unsigned int k = 0; k < ch->mNumPositionKeys; ++k) {
                 const aiVectorKey &vk = ch->mPositionKeys[k];
+                if (IsFbxPlaceholderKey(isSplitChannel, ch->mNumPositionKeys, vk.mTime)) {
+                    continue;
+                }
                 auto &kf = FindOrCreateKeyframe(boneAnim.keyframes, static_cast<float>(vk.mTime));
                 kf.position = {vk.mValue.x, vk.mValue.y, vk.mValue.z};
                 boneAnim.hasPositionKeys = true;
@@ -667,6 +675,9 @@ static std::vector<ModelComponent::AnimationClip> BuildClipsFromAssimp(const aiS
             // 回転キー
             for (unsigned int k = 0; k < ch->mNumRotationKeys; ++k) {
                 const aiQuatKey &rk = ch->mRotationKeys[k];
+                if (IsFbxPlaceholderKey(isSplitChannel, ch->mNumRotationKeys, rk.mTime)) {
+                    continue;
+                }
                 auto &kf = FindOrCreateKeyframe(boneAnim.keyframes, static_cast<float>(rk.mTime));
                 kf.rotation = {rk.mValue.x, rk.mValue.y, rk.mValue.z, rk.mValue.w};
                 boneAnim.hasRotationKeys = true;
@@ -674,6 +685,9 @@ static std::vector<ModelComponent::AnimationClip> BuildClipsFromAssimp(const aiS
             // スケールキー
             for (unsigned int k = 0; k < ch->mNumScalingKeys; ++k) {
                 const aiVectorKey &sk = ch->mScalingKeys[k];
+                if (IsFbxPlaceholderKey(isSplitChannel, ch->mNumScalingKeys, sk.mTime)) {
+                    continue;
+                }
                 auto &kf = FindOrCreateKeyframe(boneAnim.keyframes, static_cast<float>(sk.mTime));
                 kf.scale = {sk.mValue.x, sk.mValue.y, sk.mValue.z};
                 boneAnim.hasScaleKeys = true;
@@ -713,33 +727,6 @@ static std::vector<ModelComponent::AnimationClip> BuildClipsFromAssimp(const aiS
                     lastScale = kf.scale;
                     hasScale = true;
                 }
-            }
-
-            // 終端キーフレームが先頭と大きく異なる場合は削除（ループアニメーション用）
-            // FBXエクスポート時に終端にバインドポーズが入ることがあるため
-            auto quatDot = [](const DirectX::XMFLOAT4& a, const DirectX::XMFLOAT4& b) {
-                return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
-            };
-            auto vecDistSq = [](const DirectX::XMFLOAT3& a, const DirectX::XMFLOAT3& b) {
-                float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
-                return dx * dx + dy * dy + dz * dz;
-            };
-
-            const float rotThreshold = 0.3f;
-            const float posThreshold = 100.0f;
-
-            // 先頭2フレームを無条件でスキップ（バインドポーズ混入を除去）
-            if (boneAnim.keyframes.size() >= 2) {
-                boneAnim.keyframes.erase(boneAnim.keyframes.begin(), boneAnim.keyframes.begin() + 2);
-            }
-
-            // 終端2フレームを無条件でスキップ
-            if (boneAnim.keyframes.size() >= 2) {
-                boneAnim.keyframes.erase(boneAnim.keyframes.end() - 2, boneAnim.keyframes.end());
-            }
-            
-            if (!boneAnim.keyframes.empty()) {
-                maxTime = std::max(maxTime, boneAnim.keyframes.back().time);
             }
 
             clip.boneAnimations.push_back(std::move(boneAnim));

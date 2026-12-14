@@ -1,6 +1,6 @@
 /**
  * @file TitleUI.cpp
- * @brief TitleScene �� UI �\�z�ƃe�L�X�g�t�H�[�}�b�g����
+ * @brief タイトルメニューと進行初期化の確認画面
  */
 #include "pch.h"
 #include "scenes/Game.h"
@@ -10,16 +10,56 @@
 #include "components/CountUIComponent.h"
 #include "components/UIImageComponents.h"
 #include "config/ConfigVar.h"
-#include "animation/Animation.h" // cfg_ChargingFade / SpriteSheetAnimation �Ȃ�
+#include "animation/Animation.h"
 
 
 
 void TitleScene::CreateTextNormalFormats() {
     TextSystem::TextFormat normal;
     normal.fontSize = 100.0f;
-    normal.fontFamily = L"���C���I";
+    normal.fontFamily = L"Meiryo";
     normal.alignment = DWRITE_TEXT_ALIGNMENT_LEADING;
     textSystem_.CreateTextFormat("hud", normal);
+
+    TextSystem::TextFormat confirm;
+    confirm.fontFamily = L"Meiryo";
+    confirm.fontSize = 32.0f;
+    confirm.alignment = DWRITE_TEXT_ALIGNMENT_CENTER;
+    confirm.paragraphAlignment = DWRITE_PARAGRAPH_ALIGNMENT_CENTER;
+    textSystem_.CreateTextFormat("restart", confirm);
+}
+
+/** @brief 進行の初期化範囲と現在の選択を表示する。 */
+void TitleScene::DrawRestartConfirmation() {
+    textSystem_.BeginDraw();
+    textSystem_.FillRect(0, 0, 1280, 720, {0.0f, 0.0f, 0.0f, 0.75f});
+    TextSystem::TextParams label;
+    label.formatId = "restart";
+    label.width = 1280.0f;
+    label.height = 100.0f;
+    label.y = 192.0f;
+    label.text = L"ステージの進行を初期化しますか？\n死亡回数の記録は残ります。";
+    textSystem_.DrawText(label);
+
+    const DirectX::XMFLOAT4 selected{1.0f, 0.85f, 0.2f, 1.0f};
+    const DirectX::XMFLOAT4 normal{1.0f, 1.0f, 1.0f, 1.0f};
+    label.y = 336.0f;
+    label.height = 60.0f;
+    label.text = L"キャンセル";
+    if (!restartSelected_) {
+        label.color = selected;
+        label.text = L"▶ キャンセル";
+    }
+    textSystem_.DrawText(label);
+    label.y += label.height;
+    label.color = normal;
+    label.text = L"初期化する";
+    if (restartSelected_) {
+        label.color = selected;
+        label.text = L"▶ 初期化する";
+    }
+    textSystem_.DrawText(label);
+    textSystem_.EndDraw();
 }
 
 void TitleScene::CreateTitleSelectUI(World &world) {
@@ -42,7 +82,7 @@ void TitleScene::CreateTitleSelectUI(World &world) {
 
     //ownedEntities_.push_back(crossTextEntity);
 
-    //�^�C�g�����S
+    // タイトルロゴ
     UITransform titleLogoImgTr;
     titleLogoImgTr.position = {50.0f,10.0f};
     titleLogoImgTr.size = {640.0f, 420.0f};
@@ -61,7 +101,7 @@ void TitleScene::CreateTitleSelectUI(World &world) {
     ownedEntities_.push_back(titleLogoImageEntity);
    
 
-    //�X�^�[�g
+    // START
     UITransform startImgTr;
     startImgTr.position = {50.0f, 440.0f};
     startImgTr.size = {300.0f, 300.0f};
@@ -80,7 +120,7 @@ void TitleScene::CreateTitleSelectUI(World &world) {
     ownedEntities_.push_back(startImageEntity);
     baseMenuEntity_[0] = startImageEntity;
 
-    //���X�^�[�g
+    // RESTART
     UITransform restartImgTr;
     restartImgTr.position = {50.0f, 520.0f};
     restartImgTr.size = {300.0f, 300.0f};
@@ -99,7 +139,7 @@ void TitleScene::CreateTitleSelectUI(World &world) {
     ownedEntities_.push_back(restartImageEntity);
     baseMenuEntity_[1] = restartImageEntity;
 
-     //�I��
+    // EXIT
     UITransform exitImgTr;
     exitImgTr.position = {50.0f, 600.0f};
     exitImgTr.size = {300.0f, 300.0f};
@@ -115,7 +155,7 @@ void TitleScene::CreateTitleSelectUI(World &world) {
                                   .With<UIImage>(exitImg)
                                   .Build();
 
-    //�e�G���e�B�e�B���i�[
+    // 通常画像と選択画像
     ownedEntities_.push_back(exitImageEntity);
     baseMenuEntity_[2] = exitImageEntity;
 

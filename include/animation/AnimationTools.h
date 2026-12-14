@@ -2,6 +2,7 @@
 #include "components/UIImageComponents.h"
 #include "animation/Animation.h"
 #include "components/Animator.h"
+#include "components/TransformHierarchy.h"
 #include "components/UIComponents.h"
 #include "graphics/ModelLoader.h"
 #include <string>
@@ -151,19 +152,31 @@ inline bool InitAnimator(World& world, Entity entity, const std::vector<ModelCom
     return !clips.empty();
 }
 
-inline bool Play(World& world, Entity entity, const std::string& name, bool loop = true) {
-    if (auto* animator = world.TryGet<Animator>(entity)) {
-        animator->Play(name, loop);
-        return true;
-    }
-    return false;
-}
-
 inline bool HasClip(World& world, Entity entity, const std::string& name) {
     if (auto* animator = world.TryGet<Animator>(entity)) {
         for (auto& c : animator->animations) if (c.name == name) return true;
     }
     return false;
+}
+
+inline bool Play(World& world, Entity entity, const std::string& name, bool loop = true) {
+    if (!HasClip(world, entity, name)) {
+        return false;
+    }
+    world.TryGet<Animator>(entity)->Play(name, loop);
+    return true;
+}
+
+/** @brief 本体と装備の各 Animator で同名のクリップを同時に開始する。 */
+inline bool PlayPlayerModel(World &world, Entity entity, const std::string &name, bool loop) {
+    const bool played = Play(world, entity, name, loop);
+    auto *hierarchy = world.TryGet<TransformHierarchy>(entity);
+    if (hierarchy) {
+        for (Entity child : hierarchy->GetChildren()) {
+            PlayPlayerModel(world, child, name, loop);
+        }
+    }
+    return played;
 }
 
 } // namespace AnimationTools

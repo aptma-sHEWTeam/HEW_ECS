@@ -137,7 +137,7 @@ class StageSelectScene : public IScene {
 
     inline static ConfigVar<float> cfg_FadeSizeW{"StageSelect.Fade", "Width", 1280.0f, "ステージセレクト: フェードUIの幅"};
     inline static ConfigVar<float> cfg_FadeSizeH{"StageSelect.Fade", "Height", 720.0f, "ステージセレクト: フェードUIの高さ"};
-    inline static ConfigVar<float> cfg_FadeSecondsPerFrame{"StageSelect.Fade", "SecondsPerFrame", 0.1f, "ステージセレクト: フェードアニメ1フレーム時間(秒)"};
+    inline static PositiveConfigVar<float> cfg_FadeSecondsPerFrame{"StageSelect.Fade", "SecondsPerFrame", 0.1f, "ステージセレクト: フェードアニメ1フレーム時間(秒)"};
     inline static ConfigVar<std::string> cfg_FadeTexturePath{"StageSelect.Fade", "TexturePath", "./Assets/Textures/Fade/tex_fade.png", "ステージセレクト: フェードテクスチャ"};
 
 
@@ -244,7 +244,6 @@ class StageSelectScene : public IScene {
     };
 
     inline static max_stages ms[4] = {{0, 1}, {0, 2}, {0, 3}, {0, 4}};
-    inline static int s_lastSelected[4] = {1, 1, 1, 1};
 
     /**
      * @brief コンストラクタ
@@ -289,8 +288,6 @@ class StageSelectScene : public IScene {
     }
 
     void OnEnter(World &world) override {
-        Entity dirLightEntity = world.Create().With<DirectionalLight>().Build();
-        ownedEntities_.push_back(dirLightEntity);
         // GameStatusの確認と生成
         bool hasGameStatus = false;
         world.ForEach<GameStatus>([&](Entity, GameStatus &) { hasGameStatus = true; });
@@ -317,9 +314,6 @@ class StageSelectScene : public IScene {
         }
 
         RenderingSystem::GetInstance().Initialize(gfx->Dev());
-        RenderingSystem::GetInstance().SetAmbientLight(
-            {cfg_AmbientR.Get(), cfg_AmbientG.Get(), cfg_AmbientB.Get()},
-            cfg_AmbientIntensity.Get());
         if (!textSystem_.Init(*gfx)) {
             DEBUGLOG_ERROR("[StageSelect] TextSystem init failed");
             return;
@@ -340,6 +334,10 @@ class StageSelectScene : public IScene {
 
         // ワールド移動時のステージ番号初期化
         world.ForEach<StageProgress>([&](Entity, StageProgress &stats) {
+            if (!hasStageProgress && StageSave::GetLastWorld() == worldNumber_) {
+                stats.selectStage = StageSave::GetLastStage();
+                stats.currentStage = stats.selectStage;
+            }
             stats.worldCount = worldNumber_;
             stats.Normalize(maxStage_, worldNumber_);
             DEBUGLOG("[StageSelect] Before flags world=" + std::to_string(stats.worldCount) +
@@ -368,9 +366,6 @@ class StageSelectScene : public IScene {
             stats.requestAdvance = false;
             stats.pressedSwitch = false;
             stats.goalUnlocked = false;
-            if (worldNumber_ >= 1 && worldNumber_ <= 4) {
-                s_lastSelected[worldNumber_ - 1] = std::clamp(stats.currentStage, 1, maxStage_);
-            }
             stats.selectStage = std::clamp(stats.selectStage, 1, maxStage_);
             stats.currentStage = std::clamp(stats.currentStage, 1, maxStage_);
             g_LastStageProgress = stats;
@@ -385,8 +380,6 @@ class StageSelectScene : public IScene {
 
         stickRightPrev_ = false;
         stickLeftPrev_ = false;
-        dpadRightPrev_ = false;
-        dpadLeftPrev_ = false;
 
         // カメラ初期化
         baseFovY_ = DirectX::XMConvertToRadians(cfg_CameraFovDegrees.Get());
@@ -426,14 +419,7 @@ class StageSelectScene : public IScene {
             pad->SetVibration(0.0f, 0.0f);
         }
 
-        if (cfg_DirLightEnabled.Get()) {
-            Entity dirLight = world.Create().With<DirectionalLight>().Build();
-            if (auto *light = world.TryGet<DirectionalLight>(dirLight)) {
-                light->direction = {cfg_DirLightX.Get(), cfg_DirLightY.Get(), cfg_DirLightZ.Get()};
-                light->color = {cfg_DirLightR.Get(), cfg_DirLightG.Get(), cfg_DirLightB.Get(), std::max(0.0f, cfg_DirLightIntensity.Get())};
-            }
-            ownedEntities_.push_back(dirLight);
-        }
+        CreateStageLighting(world);
 
         // UIシステムの構築
         Entity canvas = world.Create().With<UICanvas>().Build();
@@ -489,9 +475,6 @@ class StageSelectScene : public IScene {
             targetAngle_ = -step * static_cast<float>(stage - 1);
             currentAngle_ = targetAngle_;
             skyboxYawDeg_ = DirectX::XMConvertToDegrees(currentAngle_);
-            if (worldNumber_ >= 1 && worldNumber_ <= 4) {
-                s_lastSelected[worldNumber_ - 1] = stage;
-            }
             DEBUGLOG("[StageSelect] Init camera angle world=" + std::to_string(worldNumber_) +
                      " stage=" + std::to_string(stage) +
                      " unlocked=" + std::to_string(unlockedStageCount_) +
@@ -540,7 +523,7 @@ class StageSelectScene : public IScene {
                                       .With<UITransform>(FadeAnimation)
                                       .With<UIImage>(fade)
                                       .Build();
-        AnimationTools::AddSpriteSheet(world, fadeOutAnimation, fadeDesc);
+        auto &fadeAnimation = AnimationTools::AddSpriteSheet(world, fadeOutAnimation, fadeDesc);
 
         ownedEntities_.push_back(fadeOutAnimation);
         fadeEntity_ = fadeOutAnimation;
@@ -550,21 +533,42 @@ class StageSelectScene : public IScene {
         nextStarSpawn_ = RandFloat(cfg_StarSpawnMinSeconds.Get(), cfg_StarSpawnMaxSeconds.Get());
         lastStageNameStage_ = -1;
 
-        isFading = true;
         isSceneFadeActive_ = false;
         pendingSceneName_.clear();
 
+        // ワールド間のフェードはスライドの進行度で描画し、通常のフェードは再生しない。
+        auto *manager = ServiceLocator::TryGet<SceneManager>();
+        if (manager && (manager->GetTransitionDirection() == TransitionDirection::Left ||
+                        manager->GetTransitionDirection() == TransitionDirection::Right)) {
+            isFading = false;
+            fadeAnimation.isFinished = true;
+        } else {
+            isFading = true;
+            StartFadeInNormal(world);
+        }
         CreatePlanet(world);
-        StartFadeInNormal(world);
     }
 
     void OnUpdate(World &world, InputSystem &input, float deltaTime) override {
+        // 入力を受け付けない間も、スティックを倒し始めた時点を記録する。
+        auto *padsystem = ServiceLocator::TryGet<GamepadSystem>();
+        float stickX = 0.0f;
+        if (padsystem) {
+            stickX = padsystem->GetLeftStickX();
+        }
+        const float threshold = cfg_StickThreshold.Get();
+        const bool stickRight = stickX > threshold;
+        const bool stickLeft = stickX < -threshold;
+        const bool stickRightPressed = stickRight && !stickRightPrev_;
+        const bool stickLeftPressed = stickLeft && !stickLeftPrev_;
+        stickRightPrev_ = stickRight;
+        stickLeftPrev_ = stickLeft;
+
         if (inputProtectionTimer_ > 0.0f) {
             inputProtectionTimer_ -= deltaTime;
             if (inputProtectionTimer_ < 0.0f) {
                 inputProtectionTimer_ = 0.0f;
             }
-            world.Tick(deltaTime);
             return;
         }
 
@@ -577,12 +581,10 @@ class StageSelectScene : public IScene {
 
         UpdateWorldTransitionFade(world);
         if (worldFadeState_ != WorldFadeState::None) {
-            world.Tick(deltaTime);
             return;
         }
 
         if (isSceneFadeActive_) {
-            world.Tick(deltaTime);
             bool fadeFinished = false;
             if (auto *anim = world.TryGet<SpriteSheetAnimation>(fadeEntity_)) {
                 if (anim->isFinished && !anim->isPlaying) {
@@ -600,10 +602,7 @@ class StageSelectScene : public IScene {
         }
 
         bool fadeFinished = false;
-        bool worldTicked = false;
         if (isFading) {
-            world.Tick(deltaTime);
-            worldTicked = true;
             if (auto *anim = world.TryGet<SpriteSheetAnimation>(fadeEntity_)) {
                 if (anim->isFinished) {
                     fadeFinished = true;
@@ -618,7 +617,6 @@ class StageSelectScene : public IScene {
 
         // ゲームシーンへの遷移 (Enter / ×ボタン)
         bool trigger = input.GetKeyDown(VK_RETURN);
-        GamepadSystem *padsystem = ServiceLocator::TryGet<GamepadSystem>();
         if (!isTransitioning_) {
             if (padsystem &&
                 padsystem->GetAnyButtonDown({GamepadSystem::Button_A})) {
@@ -626,6 +624,9 @@ class StageSelectScene : public IScene {
                 SOUND_SYS.PlaySE(cfg_EnterMP3Pass,false);
             }
             if (trigger) {
+                world.ForEach<StageProgress>([&](Entity, StageProgress &sp) {
+                    StageSave::SaveProgress(worldNumber_, sp.selectStage);
+                });
                 TriggerMenuRumble(std::clamp(cfg_ControllerRumbleSubmitStrength.Get(), 0.0f, 1.0f),
                                   std::max(0.0f, cfg_ControllerRumbleSubmitDuration.Get()));
                 isTransitioning_ = true;
@@ -671,37 +672,14 @@ class StageSelectScene : public IScene {
         // ステージ選択処理
         TransitionDirection requestWorldTransition = TransitionDirection::None;
         world.ForEach<StageProgress>([&](Entity, StageProgress &stats) {
-            bool rightPressed = input.GetKeyDown(VK_RIGHT);
-            bool leftPressed = input.GetKeyDown(VK_LEFT);
-
+            if (isTransitioning_) {
+                return;
+            }
+            bool rightPressed = input.GetKeyDown(VK_RIGHT) || stickRightPressed;
+            bool leftPressed = input.GetKeyDown(VK_LEFT) || stickLeftPressed;
             if (padsystem) {
-                float gx = padsystem->GetLeftStickX();
-                bool dpadRightNow = padsystem->GetButton(padsystem->Button_DPad_Right);
-                bool dpadLeftNow = padsystem->GetButton(padsystem->Button_DPad_Left);
-
-                const float stickThreshold = cfg_StickThreshold.Get();
-                bool stickRightNow = gx > stickThreshold;
-                bool stickLeftNow = gx < -stickThreshold;
-
-                //スティックでの切り替え
-                if (stickRightNow && !stickRightPrev_) {
-                    rightPressed = true;
-                }
-                if (stickLeftNow && !stickLeftPrev_) {
-                    leftPressed = true;
-                }
-                //ボタンでの切り替え
-                if (dpadRightNow && !dpadRightPrev_) {
-                    rightPressed = true;
-                }
-                if (dpadLeftNow && !dpadLeftPrev_) {
-                    leftPressed = true;
-                }
-
-                stickRightPrev_ = stickRightNow;
-                stickLeftPrev_ = stickLeftNow;
-                dpadRightPrev_ = dpadRightNow;
-                dpadLeftPrev_ = dpadLeftNow;
+                rightPressed = rightPressed || padsystem->GetButtonDown(GamepadSystem::Button_DPad_Right);
+                leftPressed = leftPressed || padsystem->GetButtonDown(GamepadSystem::Button_DPad_Left);
             }
 
             bool backPressed = input.GetKeyDown('B');
@@ -716,6 +694,9 @@ class StageSelectScene : public IScene {
                 return;
             }
 
+            if (rightPressed && leftPressed) {
+                return;
+            }
             if (rightPressed) {
                 // 解放済みステージ数で制限
                 if (stats.selectStage < unlockedStageCount_) {
@@ -724,9 +705,6 @@ class StageSelectScene : public IScene {
                     SOUND_SYS.PlaySE(cfg_SelectMP3Pass,true);
                     TriggerMenuRumble(std::clamp(cfg_ControllerRumbleNavigateStrength.Get(), 0.0f, 1.0f),
                                       std::max(0.0f, cfg_ControllerRumbleNavigateDuration.Get()));
-                    if (worldNumber_ >= 1 && worldNumber_ <= 4) {
-                        s_lastSelected[worldNumber_ - 1] = stats.selectStage;
-                    }
                     uiRotationTarget_ -= cfg_StageUiSpinAmount.Get(); // Spin (Stage++)
                     idleSpinDir_ = -1.0f;
                 } else if (stats.selectStage == unlockedStageCount_) {
@@ -750,9 +728,6 @@ class StageSelectScene : public IScene {
                     SOUND_SYS.PlaySE(cfg_SelectMP3Pass,true);
                     TriggerMenuRumble(std::clamp(cfg_ControllerRumbleNavigateStrength.Get(), 0.0f, 1.0f),
                                       std::max(0.0f, cfg_ControllerRumbleNavigateDuration.Get()));
-                    if (worldNumber_ >= 1 && worldNumber_ <= 4) {
-                        s_lastSelected[worldNumber_ - 1] = stats.selectStage;
-                    }
                     uiRotationTarget_ += cfg_StageUiSpinAmount.Get(); // Spin (Stage--)
                     idleSpinDir_ = 1.0f;
                 } else {
@@ -766,8 +741,6 @@ class StageSelectScene : public IScene {
                     }
                 }
             }
-
-            stats.selectStage = std::clamp(stats.selectStage, 1, unlockedStageCount_);
 
             stats.selectStage = std::clamp(stats.selectStage, 1, unlockedStageCount_);
             
@@ -812,9 +785,6 @@ class StageSelectScene : public IScene {
             sp.worldCount = worldNumber_;
         });
 
-        if (!worldTicked) {
-            world.Tick(deltaTime);
-        }
     }
 
     void OnRender(World &world) override {
@@ -945,33 +915,6 @@ class StageSelectScene : public IScene {
             }
         }
 
-        if (isWorldSwitchTransition && world.IsAlive(fadeEntity_)) {
-            auto *img = world.TryGet<UIImage>(fadeEntity_);
-            auto *anim = world.TryGet<SpriteSheetAnimation>(fadeEntity_);
-            if (img && anim) {
-                const int maxFrame = std::max(anim->frameCount - 1, 0);
-                const float t = std::clamp(sceneTransitionProgress, 0.0f, 1.0f);
-                int frame = 0;
-                if (sceneTransitionPhase == TransitionPhase::SlideOut) {
-                    frame = static_cast<int>(t * static_cast<float>(maxFrame) + 0.5f);
-                } else {
-                    frame = static_cast<int>((1.0f - t) * static_cast<float>(maxFrame) + 0.5f);
-                }
-                frame = std::clamp(frame, 0, maxFrame);
-
-                anim->isPlaying = false;
-                anim->isFinished = false;
-                anim->currentFrame = frame;
-                if (anim->uv.size() != static_cast<size_t>(std::max(anim->frameCount, 0))) {
-                    anim->UpdateUV();
-                }
-                if (!anim->uv.empty()) {
-                    img->uvRect = anim->uv[frame];
-                }
-                img->opacity = 1.0f;
-            }
-        }
-
         UpdateStageNameFollow(world, renderCamera, uiOffsetX, screenWidth, screenHeight);
 
         renderer.Render(world, renderCamera);
@@ -979,11 +922,33 @@ class StageSelectScene : public IScene {
         if (gfx) {
             gfx->Ctx()->OMSetDepthStencilState(nullptr, 0);
         }
+        // 遷移中のコマはこの描画だけに使い、次の描画まで再生状態を持ち越さない。
+        UIImage *fadeImage = nullptr;
+        std::array<float, 4> originalUV{};
+        if (isWorldSwitchTransition) {
+            auto *anim = world.TryGet<SpriteSheetAnimation>(fadeEntity_);
+            auto *image = world.TryGet<UIImage>(fadeEntity_);
+            if (anim && image && !anim->uv.empty()) {
+                float progress = std::clamp(sceneTransitionProgress, 0.0f, 1.0f);
+                if (sceneTransitionPhase == TransitionPhase::SlideIn) {
+                    progress = 1.0f - progress;
+                }
+                const int lastFrame = static_cast<int>(anim->uv.size()) - 1;
+                const int frame = static_cast<int>(progress * lastFrame + 0.5f);
+                fadeImage = image;
+                originalUV = image->uvRect;
+                image->uvRect = anim->uv[frame];
+            }
+        }
+
         world.ForEach<UIRenderSystem>([&](Entity, UIRenderSystem &sys) {
             sys.SetRenderOffset(uiOffsetX);
             sys.Render(world);
             sys.SetRenderOffset(0.0f);
         });
+        if (fadeImage) {
+            fadeImage->uvRect = originalUV;
+        }
 
         SOUND_SYS.PlayBGM(cfg_TitleMP3Pass);
     }
@@ -991,6 +956,9 @@ class StageSelectScene : public IScene {
     void OnExit(World &world) override {
         StopMenuRumble();
         StopShootingStars();
+        RenderingSystem::GetInstance().SetAmbientLight(
+            {cfg_AmbientR.Get(), cfg_AmbientG.Get(), cfg_AmbientB.Get()},
+            cfg_AmbientIntensity.Get());
         if (auto *resMgr = ServiceLocator::TryGet<ResourceManager>()) {
             resMgr->Clear();
         }
@@ -1377,6 +1345,17 @@ class StageSelectScene : public IScene {
 
 
     void UpdateStageNameFollow(World &world, const Camera &camera, float uiOffsetX, float screenWidth, float screenHeight) {
+        // 投影できないフレームに前のステージの文字や装飾を残さない。
+        for (Entity e : stageNameEntities_) {
+            if (auto *image = world.TryGet<UIImage>(e)) {
+                image->opacity = 0.0f;
+            }
+        }
+        for (Entity e : stageSterEntities_) {
+            if (auto *image = world.TryGet<UIImage>(e)) {
+                image->opacity = 0.0f;
+            }
+        }
         if (stageNameEntities_.empty() || objectOwnedEntities_.empty() || screenWidth <= 0.0f || screenHeight <= 0.0f) {
             return;
         }
@@ -1391,18 +1370,12 @@ class StageSelectScene : public IScene {
 
         for (size_t i = 0; i < stageNameEntities_.size(); ++i) {
             Entity uiEntity = stageNameEntities_[i];
-            
-            // Visibility Check: Only show selected stage
-            // i is 0-based index, stage is 1-based.
-            if ((static_cast<int>(i) + 1) != currSelectStage) {
-                if (auto *img = world.TryGet<UIImage>(uiEntity)) {
-                    img->opacity = 0.0f; // Hide
-                }
+            if (static_cast<int>(i) + 1 != currSelectStage || !world.IsAlive(uiEntity)) {
                 continue;
             }
-            if (!world.IsAlive(uiEntity)) continue;
-
-            if (i >= objectOwnedEntities_.size()) break;
+            if (i >= objectOwnedEntities_.size()) {
+                break;
+            }
 
             Entity station = objectOwnedEntities_[i];
             auto *stationTr = world.TryGet<Transform>(station);
@@ -1424,12 +1397,11 @@ class StageSelectScene : public IScene {
             float sy = DirectX::XMVectorGetY(proj);
             float sz = DirectX::XMVectorGetZ(proj);
 
-            auto *img = world.TryGet<UIImage>(uiEntity);
-            if (img) {
-                img->opacity = (sz >= 0.0f && sz <= 1.0f) ? 1.0f : 0.0f;
-            }
             if (sz < 0.0f || sz > 1.0f) {
                 continue;
+            }
+            if (auto *img = world.TryGet<UIImage>(uiEntity)) {
+                img->opacity = 1.0f;
             }
 
             auto *uiTr = world.TryGet<UITransform>(uiEntity);
@@ -1551,24 +1523,58 @@ class StageSelectScene : public IScene {
         });
     }
 
+    /** @brief 解放済みのステーション数に左右されない、惑星の照り返しと輪郭光を配置する。 */
+    void CreateStageLighting(World &world) {
+        using DirectX::XMFLOAT3;
+        static const XMFLOAT3 planetColors[] = {
+            {1.00f, 0.68f, 0.365f},
+            {0.37f, 0.87f, 1.00f},
+            {1.00f, 0.48f, 0.18f},
+            {1.00f, 0.25f, 0.145f}
+        };
+        const XMFLOAT3 planetColor = planetColors[worldNumber_ - 1];
+        RenderingSystem::GetInstance().SetAmbientLight({0.13f, 0.20f, 0.37f}, 0.48f);
+
+        DirectionalLight sun{};
+        sun.direction = {0.55f, -0.68f, -0.48f};
+        sun.color = {planetColor.x, planetColor.y, planetColor.z, 0.79f};
+        if (cfg_DirLightEnabled.Get()) {
+            sun.direction = {cfg_DirLightX.Get(), cfg_DirLightY.Get(), cfg_DirLightZ.Get()};
+            sun.color = {cfg_DirLightR.Get(), cfg_DirLightG.Get(), cfg_DirLightB.Get(), std::max(0.0f, cfg_DirLightIntensity.Get())};
+        }
+        ownedEntities_.push_back(world.Create().With<DirectionalLight>(sun).Build());
+
+        // 既存の点光源設定を基準に、3灯の明るさと色の比率を保つ。
+        auto addLight = [&](XMFLOAT3 position, XMFLOAT3 color, float intensity, float range) {
+            color.x *= cfg_StationPointLightR.Get();
+            color.y *= cfg_StationPointLightG.Get() / 0.9f;
+            color.z *= cfg_StationPointLightB.Get() / 0.9f;
+            intensity *= cfg_StationPointLightIntensity.Get() / 150.0f;
+            range *= cfg_StationPointLightRange.Get() / 100.0f;
+            PointLight light{color, intensity, range};
+            light.SetAttenuation(cfg_StationPointLightAttenConstant.Get(),
+                                 cfg_StationPointLightAttenLinear.Get() * 0.5f,
+                                 cfg_StationPointLightAttenQuadratic.Get());
+            ownedEntities_.push_back(world.Create().With<Transform>(position).With<PointLight>(light).Build());
+        };
+
+        addLight({7.6f, 1.65f, -2.8f}, {0.32f, 0.61f, 1.0f}, 18.5f, 55.0f);
+        addLight({6.25f, 1.85f, 2.45f}, planetColor, 20.0f, 55.0f);
+        const XMFLOAT3 rimColor{1.0f, 0.97f, 0.94f};
+        if (worldNumber_ == 2) {
+            addLight({2.2f, 0.7f, -9.8f}, rimColor, 35.0f, 10.0f);
+        } else {
+            addLight({2.2f, 10.0f, 9.8f}, rimColor, 100.0f, 10.0f);
+        }
+    }
+
     void CreateObject(World &world, const DirectX::XMFLOAT3 &position, const std::string &modelPath) {
         const float stationScale = cfg_StationScale.Get();
-        DirectX::XMFLOAT3 diffPos = position;
-        diffPos.y += 10;
-        diffPos.z += 10;
         Transform transform{position, {0.0f, 0.0f, 0.0f}, {stationScale, stationScale, stationScale}};
         ObjectPos pos;
         pos.basepos = position;
 
-        PointLight light{
-            DirectX::XMFLOAT3{cfg_StationPointLightR.Get(), cfg_StationPointLightG.Get(), cfg_StationPointLightB.Get()},
-            cfg_StationPointLightIntensity.Get(),
-            cfg_StationPointLightRange.Get()};
-        light.SetAttenuation(cfg_StationPointLightAttenConstant.Get(), cfg_StationPointLightAttenLinear.Get(), cfg_StationPointLightAttenQuadratic.Get());
-
         auto builder = world.Create().With<Transform>(transform).With<ObjectPos>(pos);
-        Entity e_light = world.Create().With<Transform>(diffPos).With<PointLight>(light);
-        ownedEntities_.push_back(e_light);
 
         if (!modelPath.empty()) {
             builder.With<Model>(modelPath);
@@ -1765,8 +1771,6 @@ class StageSelectScene : public IScene {
 
     bool stickRightPrev_ = false;
     bool stickLeftPrev_ = false;
-    bool dpadRightPrev_ = false;
-    bool dpadLeftPrev_ = false;
 
      Entity planetEntity_{};
     TextureManager::TextureHandle planetTexture_ = TextureManager::INVALID_TEXTURE;

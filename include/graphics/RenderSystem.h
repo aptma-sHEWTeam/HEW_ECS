@@ -1715,7 +1715,7 @@ struct RenderSystem {
             DirectX::XMConvertToRadians(t.rotation.x),
             DirectX::XMConvertToRadians(t.rotation.y),
             DirectX::XMConvertToRadians(t.rotation.z));
-        DirectX::XMMATRIX T = DirectX::XMMatrixTranslation(t.position.x, t.position.y, t.position.z);
+        DirectX::XMMATRIX T = DirectX::XMMatrixTranslation(t.position.x + t.renderOffsetX, t.position.y, t.position.z);
 
         return S * R * T;
     }
